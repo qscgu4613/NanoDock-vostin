@@ -348,6 +348,16 @@ impl DockState {
         })
     }
 
+    /// Returns `true` in the padding between the icon row and the Dock's outer edge. Slots span the
+    /// full Dock height, so this area belongs to a slot although no icon is drawn (or clickable) there.
+    pub fn is_below_icon_row_dip(&self, window_x_dip: f32, window_y_dip: f32) -> bool {
+        let (_, y) = self.axis_point(window_x_dip, window_y_dip);
+        let layout = self.compute_slot_layout();
+        let rest = self.resting_bounds_from_layout(&layout);
+        let padding = ((rest.height - layout.metrics.effective_icon_dip) * 0.5).max(0.0);
+        y > rest.y + rest.height - padding + 1.0
+    }
+
     /// Hit-tests `(window_x_dip, window_y_dip)` and returns the live non-leaving app's `app_id`,
     /// returning `None` for leaving tombstones, Recycle Bin, or empty space.
     pub fn hit_test_app_id_dip(&self, window_x_dip: f32, window_y_dip: f32) -> Option<&str> {

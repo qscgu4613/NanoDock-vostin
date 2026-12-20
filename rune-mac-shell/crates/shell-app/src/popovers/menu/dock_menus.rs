@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use shell_ui::is_virtual_apps_launcher_id;
+use shell_ui::{PopoverContent, is_virtual_apps_launcher_id};
 
 use crate::state::ShellRuntime;
 
@@ -13,6 +13,32 @@ use super::builders::{
     build_downloads_stack_content, build_downloads_stack_menu_content,
     build_recycle_bin_menu_content,
 };
+
+/// Shows a Dock context menu. Like the native taskbar, another right-click always shows the menu
+/// again instead of toggling it off.
+fn present_dock_menu(
+    source: ActivePopoverSource,
+    anchor_x_dip: f32,
+    monitor_ctx: PopoverMonitorContext,
+    content: PopoverContent,
+    runtime: &Arc<ShellRuntime>,
+    popovers: &Arc<Mutex<PopoverController>>,
+) {
+    let anchor = monitor_ctx.dock_anchor(anchor_x_dip);
+    if let Ok(mut ctrl) = popovers.lock() {
+        let animate = ctrl.active_source.as_ref().is_none_or(ActivePopoverSource::is_tooltip);
+        ctrl.show_content_on_monitor(
+            source,
+            anchor,
+            Some(monitor_ctx),
+            content,
+            animate,
+            true,
+            runtime,
+            popovers,
+        );
+    }
+}
 
 /// Opens a localized right-click context menu above a Dock application icon on the active Dock.
 /// `anchor_x_dip` is Dock-window-local and translated to monitor-relative DIPs via `dock_offset_x_dip`.
@@ -48,18 +74,7 @@ pub fn open_dock_app_context_menu_on_monitor(
         };
         (ActivePopoverSource::DockApp(app_id.to_string()), content)
     };
-    let anchor = monitor_ctx.dock_anchor(anchor_x_dip);
-
-    if let Ok(mut ctrl) = popovers.lock() {
-        ctrl.open_or_toggle_on_monitor(
-            source,
-            anchor,
-            Some(monitor_ctx),
-            content,
-            runtime,
-            popovers,
-        );
-    }
+    present_dock_menu(source, anchor_x_dip, monitor_ctx, content, runtime, popovers);
 }
 
 /// Opens the frosted-glass Downloads Stack popover above the primary Dock Downloads icon.
@@ -161,17 +176,7 @@ pub fn open_downloads_stack_context_menu_on_monitor(
 ) {
     runtime.dismiss_window_fan_visit();
     let content = build_downloads_stack_menu_content(runtime.locale());
-    let anchor = monitor_ctx.dock_anchor(anchor_x_dip);
-    if let Ok(mut ctrl) = popovers.lock() {
-        ctrl.open_or_toggle_on_monitor(
-            ActivePopoverSource::DockDownloadsStackMenu,
-            anchor,
-            Some(monitor_ctx),
-            content,
-            runtime,
-            popovers,
-        );
-    }
+    present_dock_menu(ActivePopoverSource::DockDownloadsStackMenu, anchor_x_dip, monitor_ctx, content, runtime, popovers);
 }
 
 /// Opens the settings shortcut for the active Dock.
@@ -196,18 +201,8 @@ pub fn open_dock_settings_menu_on_monitor(
     popovers: &Arc<Mutex<PopoverController>>,
 ) {
     runtime.dismiss_window_fan_visit();
-    let content = build_dock_settings_menu_content(runtime.locale(), runtime);
-    let anchor = monitor_ctx.dock_anchor(anchor_x_dip);
-    if let Ok(mut ctrl) = popovers.lock() {
-        ctrl.open_or_toggle_on_monitor(
-            ActivePopoverSource::DockSettings,
-            anchor,
-            Some(monitor_ctx),
-            content,
-            runtime,
-            popovers,
-        );
-    }
+    let content = build_dock_settings_menu_content(runtime.locale());
+    present_dock_menu(ActivePopoverSource::DockSettings, anchor_x_dip, monitor_ctx, content, runtime, popovers);
 }
 
 /// Opens the localized right-click context menu above the active Dock Recycle Bin icon.
@@ -233,15 +228,5 @@ pub fn open_recycle_bin_context_menu_on_monitor(
 ) {
     runtime.dismiss_window_fan_visit();
     let content = build_recycle_bin_menu_content(runtime.locale(), runtime);
-    let anchor = monitor_ctx.dock_anchor(anchor_x_dip);
-    if let Ok(mut ctrl) = popovers.lock() {
-        ctrl.open_or_toggle_on_monitor(
-            ActivePopoverSource::DockRecycleBin,
-            anchor,
-            Some(monitor_ctx),
-            content,
-            runtime,
-            popovers,
-        );
-    }
+    present_dock_menu(ActivePopoverSource::DockRecycleBin, anchor_x_dip, monitor_ctx, content, runtime, popovers);
 }

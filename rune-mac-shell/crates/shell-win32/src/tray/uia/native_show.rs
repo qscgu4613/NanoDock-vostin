@@ -132,6 +132,7 @@ pub(super) struct NativeTrayShow {
 impl NativeTrayShow {
     pub(super) fn enter() -> Option<Self> {
         let primary = find_explorer_primary_tray_hwnd()?;
+        crate::explorer_guard::cloak_tray_for_borrow(primary);
         let primary_ex_style = unsafe { GetWindowLongPtrW(primary, GWL_EXSTYLE) };
         let primary_managed_by_guard = crate::explorer_guard::is_tray_hwnd_cloaked(primary);
         let primary_was_visible = unsafe { IsWindowVisible(primary) }.as_bool();
@@ -170,6 +171,18 @@ impl NativeTrayShow {
 
     pub(super) fn ensure_primary_content_bridge(&mut self) {
         self.show_content_bridge_if_hidden();
+        self.keep_transparent();
+    }
+
+    /// Re-asserts alpha 0 on the presented windows; called on every poll because Explorer may
+    /// reset it while it is presenting the taskbar or the flyout itself.
+    pub(super) fn keep_transparent(&self) {
+        crate::explorer_guard::keep_borrowed_trays_transparent();
+        if let Some((overflow, _)) = self.overflow_orig_ex_style
+            && unsafe { IsWindowVisible(overflow) }.as_bool()
+        {
+            self.make_transparent(overflow);
+        }
     }
 
     pub(super) fn overflow_hwnd(&self) -> Option<HWND> {
@@ -242,6 +255,7 @@ impl NativeTrayShow {
         }
         let started = Instant::now();
         loop {
+            self.keep_transparent();
             if let Some(overflow) = self.overflow_hwnd() {
                 self.present_overflow_flyout(overflow);
                 return Some((overflow, true));
@@ -392,7 +406,9 @@ impl NativeTrayShow {
     fn overflow_flyout_toggle_or_wait(&mut self, open: bool, max_wait_ms: u64) -> bool {
         let started = Instant::now();
         loop {
-            if self.overflow_flyout_toggle(open) {
+            let toggled = self.overflow_flyout_toggle(open);
+            self.keep_transparent();
+            if toggled {
                 return true;
             }
             if started.elapsed() >= Duration::from_millis(max_wait_ms) {

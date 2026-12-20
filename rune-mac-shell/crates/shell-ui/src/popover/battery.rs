@@ -148,7 +148,7 @@ fn status_badge_spec(b: &BatteryPopoverState, s: &I18nStrings) -> (&'static str,
     }
 }
 
-fn subtitle_text(b: &BatteryPopoverState, s: &I18nStrings, locale: UiLocale) -> String {
+pub(super) fn subtitle_text(b: &BatteryPopoverState, s: &I18nStrings, locale: UiLocale) -> String {
     if !b.present && b.sample_ready {
         return s.battery_no_battery_detected.to_string();
     }

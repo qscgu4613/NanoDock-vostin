@@ -7,7 +7,7 @@ mod control_center;
 mod controller;
 mod ime;
 mod menu;
-mod notification_center;
+pub(crate) mod notification_center;
 mod safely_remove;
 mod toast_banner;
 mod volume_hud;

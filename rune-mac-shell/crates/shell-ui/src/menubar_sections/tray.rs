@@ -631,40 +631,13 @@ fn handle_tray_item_drag(id: &str, state: &mut MenuBarState, d: &mut Drag, tx: &
     }
 }
 
-fn tray_item_button(item: &TrayIconViewItem, colors: &TrayThemeColors) -> El {
-    let id_shared: Arc<str> = Arc::from(item.id.as_str());
+/// Geometry, hover, tooltip and right-click wiring shared by every tray button.
+fn tray_item_events(btn: El, id_shared: Arc<str>) -> El {
     let id_layout = Arc::clone(&id_shared);
     let id_hover = Arc::clone(&id_shared);
     let id_move = Arc::clone(&id_shared);
-    let id_click = Arc::clone(&id_shared);
     let id_right = id_shared;
-
-    let glyph = tray_icon_glyph(item, colors.monogram_bg, colors.secondary, colors.fg_alpha);
-
-    let mut btn = row()
-        .key(format!("menubar-tray-item-{}", item.id))
-        .role("button")
-        .label(if item.tooltip.is_empty() {
-            item.id.clone()
-        } else {
-            item.tooltip.clone()
-        })
-        .size(MENUBAR_TRAY_ITEM_W_DIP, MENUBAR_TRAY_ITEM_H_DIP)
-        .center()
-        .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
-        .continuous_corners()
-        .fill(Color::TRANSPARENT)
-        .hover_scale(if colors.reduce_motion { 1.0 } else { 1.05 })
-        .press_fill(colors.press_bg)
-        .border(1.0, Color::TRANSPARENT)
-        .press_border(colors.press_border)
-        .press_scale(if colors.reduce_motion {
-            1.0
-        } else {
-            GLASS_PRESS_PILL_SCALE
-        })
-        .press_motion(colors.press_motion.0, colors.press_motion.1)
-        .no_focus_ring()
+    btn
         .on_layout_tx(move |state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
             if rect[2] > 0.0 && !state.is_tray_item_dragged(id_layout.as_ref()) {
                 let anchor_x = rect[0] + rect[2] * 0.5;
@@ -740,9 +713,6 @@ fn tray_item_button(item: &TrayIconViewItem, colors: &TrayThemeColors) -> El {
                 move_cb(Some((id_move.as_ref(), anchor)));
             }
         })
-        .on_drag(move |state: &mut MenuBarState, d: &mut Drag, tx: &mut Tx| {
-            handle_tray_item_drag(id_click.as_ref(), state, d, tx);
-        })
         .on_secondary_press(move |state: &mut MenuBarState, _pt, tx: &mut Tx| {
             if state.is_tray_dragging() {
                 return;
@@ -754,6 +724,117 @@ fn tray_item_button(item: &TrayIconViewItem, colors: &TrayThemeColors) -> El {
             if state.clear_tray_item_blinking(id_right.as_ref()) && state.tray_peek_animating() {
                 tx.wake_after(std::time::Duration::ZERO);
             }
+        })
+}
+
+/// Round-cornered tray button for the glass bar and its card. Icons keep their order there, so a
+/// press is a plain click and only counts when it is released over the same icon.
+pub(super) fn grid_button(
+    item: &TrayIconViewItem,
+    width: f32,
+    height: f32,
+    radius: f32,
+    icon_size: f32,
+    fill: Color,
+) -> El {
+    let id: Arc<str> = Arc::from(item.id.as_str());
+    let id_click = Arc::clone(&id);
+    let mut btn = row()
+        .key(format!("menubar-tray-item-{}", item.id))
+        .role("button")
+        .label(if item.tooltip.is_empty() { item.id.clone() } else { item.tooltip.clone() })
+        .size(width, height)
+        .center()
+        .radius(radius)
+        .fill(fill)
+        .hover(Color::WHITE.alpha(0.28))
+        .press(Color::WHITE.alpha(0.38))
+        .press_scale(0.95)
+        .no_focus_ring();
+    btn = tray_item_events(btn, id);
+    btn = btn.on_drag(move |state: &mut MenuBarState, d: &mut Drag, _tx: &mut Tx| {
+        let [x, y] = d.window_point();
+        match d.phase {
+            Phase::Down => {
+                let _ = state.begin_tray_press(id_click.as_ref(), x, y, d.clicks);
+            }
+            Phase::Move => {}
+            Phase::Up => {
+                let inside = state.tray_rects.get(id_click.as_ref()).is_some_and(|r| {
+                    x >= r[0] && x <= r[0] + r[2] && y >= r[1] && y <= r[1] + r[3]
+                });
+                let down = match &state.tray_drag {
+                    crate::tray_strip::TrayDragPhase::Pending(press) => {
+                        Some((press.down_x_dip, press.down_y_dip))
+                    }
+                    _ => None,
+                };
+                match down {
+                    Some((x, y)) if inside && !d.cancelled() => {
+                        let _ = state.finish_tray_press_or_drag(x, y, 0.0);
+                    }
+                    _ => {
+                        let _ = state.cancel_tray_drag(0.0);
+                    }
+                }
+            }
+        }
+    });
+    let glyph = if item.has_icon && !item.is_effectively_blank() {
+        let image = el()
+            .key("glyph-img")
+            .size(icon_size, icon_size)
+            .radius(icon_size * 0.2)
+            .continuous_corners()
+            .clip_rounded(icon_size * 0.2)
+            .pixels_fit(&item.icon, SurfaceFit::Fit);
+        Some(if item.dark_glyph { image.pixels_tint(Color::WHITE.alpha(0.95)) } else { image })
+    } else if item.is_effectively_blank() {
+        None
+    } else {
+        Some(crate::glass::label(
+            fallback_monogram(&item.tooltip, &item.id),
+            icon_size * 0.62,
+            650.0,
+            Color::WHITE.alpha(0.92),
+        ))
+    };
+    btn.children(glyph)
+}
+
+fn tray_item_button(item: &TrayIconViewItem, colors: &TrayThemeColors) -> El {
+    let id_shared: Arc<str> = Arc::from(item.id.as_str());
+    let id_click = Arc::clone(&id_shared);
+
+    let glyph = tray_icon_glyph(item, colors.monogram_bg, colors.secondary, colors.fg_alpha);
+
+    let mut btn = row()
+        .key(format!("menubar-tray-item-{}", item.id))
+        .role("button")
+        .label(if item.tooltip.is_empty() {
+            item.id.clone()
+        } else {
+            item.tooltip.clone()
+        })
+        .size(MENUBAR_TRAY_ITEM_W_DIP, MENUBAR_TRAY_ITEM_H_DIP)
+        .center()
+        .radius(MENUBAR_HIGHLIGHT_RADIUS_DIP)
+        .continuous_corners()
+        .fill(Color::TRANSPARENT)
+        .hover_scale(if colors.reduce_motion { 1.0 } else { 1.05 })
+        .press_fill(colors.press_bg)
+        .border(1.0, Color::TRANSPARENT)
+        .press_border(colors.press_border)
+        .press_scale(if colors.reduce_motion {
+            1.0
+        } else {
+            GLASS_PRESS_PILL_SCALE
+        })
+        .press_motion(colors.press_motion.0, colors.press_motion.1)
+        .no_focus_ring();
+    btn = tray_item_events(btn, id_shared)
+        .on_drag(move |state: &mut MenuBarState, d: &mut Drag, tx: &mut Tx| {
+            handle_tray_item_drag(id_click.as_ref(), state, d, tx);
         });
     if let Some(glyph) = glyph {
         btn = btn.child(glyph);

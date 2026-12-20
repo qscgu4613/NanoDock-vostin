@@ -47,8 +47,25 @@ pub const LIQUID_GLASS_RIM_STROKE_PX: f32 = 1.0;
 // MenuBar Tokens
 // ---------------------------------------------------------------------------
 
-/// Total height of the top macOS-style MenuBar in DIPs.
-pub const MENUBAR_HEIGHT_DIP: f32 = 28.0;
+/// Logical height of the floating top bar in DIPs: gap above, pills, gap below.
+pub const MENUBAR_HEIGHT_DIP: f32 = BAR_PILL_TOP_DIP + BAR_PILL_HEIGHT_DIP + 6.0;
+/// Gap between the screen edge and the glass pills.
+pub const BAR_PILL_TOP_DIP: f32 = 10.0;
+/// Height of every glass pill in the top bar.
+pub const BAR_PILL_HEIGHT_DIP: f32 = 42.0;
+/// Height of the buttons inside a pill.
+pub const BAR_BUTTON_HEIGHT_DIP: f32 = 34.0;
+/// Distance of the first and last pill (and of every panel) from the screen sides.
+pub const BAR_SIDE_DIP: f32 = 12.0;
+/// Gap between neighbouring pills.
+pub const BAR_PILL_GAP_DIP: f32 = 8.0;
+/// Width of the panels opened from the right half of the bar.
+pub const BAR_PANEL_WIDTH_DIP: f32 = 330.0;
+/// Top edge of those panels.
+pub const BAR_PANEL_TOP_DIP: f32 = 64.0;
+/// Height of the bar window. It has room for the tray card; a window region lets clicks outside
+/// the glass reach whatever is below.
+pub const BAR_WINDOW_HEIGHT_DIP: f32 = 480.0;
 /// Left & right safe horizontal margin inside the MenuBar in DIPs.
 pub const MENUBAR_SAFE_MARGIN_X_DIP: f32 = 10.0;
 /// Height of inner MenuBar interactive trigger & tray capsules in DIPs (`3.0 DIP` vertical inset
@@ -853,11 +870,12 @@ pub fn set_calendar_start(monday:bool) {
 pub(crate) fn calendar_start()->usize {
     usize::from(MONDAY_FIRST.load(std::sync::atomic::Ordering::Relaxed))
 }
+/// The bar is made of fixed-size glass pills, so the stored height preference no longer applies.
 pub fn configure_tray_height(value:u32)->bool {
-    TRAY_HEIGHT.swap(value.clamp(22,48),std::sync::atomic::Ordering::Relaxed)!=value
+    TRAY_HEIGHT.swap(value,std::sync::atomic::Ordering::Relaxed)!=value
 }
 pub fn tray_height()->f32 {
-    TRAY_HEIGHT.load(std::sync::atomic::Ordering::Relaxed) as f32
+    MENUBAR_HEIGHT_DIP
 }
 static DOCK_SPACING: std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(1);
 static TRAY_SPACING: std::sync::atomic::AtomicU32=std::sync::atomic::AtomicU32::new(5);

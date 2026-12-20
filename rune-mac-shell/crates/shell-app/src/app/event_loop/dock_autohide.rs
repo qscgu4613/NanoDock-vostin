@@ -177,6 +177,9 @@ pub(super) fn tick_dock_fullscreen_and_autohide(
     };
 
     let mut active_motion = false;
+    if ctx.is_migrating || ctx.cached_dock_fs || state.fs_machine.target_fullscreen() {
+        shell_win32::taskbar_menu::sync_taskbar_strip(None, 0);
+    }
     if !ctx.is_migrating {
         for event in state.fs_machine.update(ctx.now_ms, ctx.cached_dock_fs) {
             handle_dock_fs_transition_event(state, event, ctx);
@@ -512,7 +515,10 @@ fn tick_dock_normal_autohide(
     let cursor_in_expanded_dock = !ctx.immersive_hidden
         && ctx
             .cursor_opt
-            .is_some_and(|(cx, cy)| probe.expanded_keep_open.contains_point(cx, cy));
+            .is_some_and(|(cx, cy)| {
+                probe.expanded_keep_open.contains_point(cx, cy)
+                    || shell_win32::taskbar_menu::taskbar_strip_contains(cx, cy)
+            });
 
     let decision = state.machine.update_with_delays(
         DockAutoHideInput {
@@ -554,6 +560,8 @@ fn tick_dock_normal_autohide(
         });
     }
 
+    sync_native_taskbar_strip(ctx, probe, decision.should_hide);
+
     sync_dock_click_through_and_hover(
         state,
         ctx.runtime,
@@ -568,6 +576,31 @@ fn tick_dock_normal_autohide(
         || cursor_in_expanded_dock
         || probe.dock_hold_visible
         || probe.dock_popover_open
+}
+
+/// While an auto-hiding bottom Dock is revealed, the whole bottom edge behaves like the native
+/// taskbar: right-click anywhere on it opens the taskbar menu. An always-visible Dock never gets
+/// the strip, since it would cover the bottom of ordinary windows permanently.
+fn sync_native_taskbar_strip(
+    ctx: &DockAutohideTickCtx<'_>,
+    probe: &DockEdgeProbe,
+    dock_hidden: bool,
+) {
+    let wanted = !dock_hidden
+        && ctx.user_auto_hide
+        && !ctx.immersive_hidden
+        && !probe.dock_drag_active
+        && probe.edge == shell_win32::DockEdge::Bottom
+        && !ctx.runtime.is_screenshot_yield_active()
+        // Never appear underneath a drag that is already in progress.
+        && (!ctx.mouse_button_down || shell_win32::taskbar_menu::taskbar_strip_shown());
+    let rect = wanted.then(|| {
+        let mon = probe.dock_monitor;
+        let height = (shell_win32::taskbar_menu::TASKBAR_STRIP_HEIGHT_DIP * probe.dock_scale)
+            .round() as i32;
+        (mon.left, mon.bottom - height, mon.right, mon.bottom)
+    });
+    shell_win32::taskbar_menu::sync_taskbar_strip(rect, ctx.runtime.dock_hwnd());
 }
 
 fn sync_dock_click_through_and_hover(

@@ -743,7 +743,7 @@ impl MenuBarCompositorState {
                 let (w, h) = if self.size_dip.0 > 0.0 {
                     self.size_dip
                 } else {
-                    layout.menubar_size_dip
+                    layout.menubar_window_size_dip()
                 };
                 self.apply_geometry(w, h, scale);
             }

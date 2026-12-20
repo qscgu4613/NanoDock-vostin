@@ -1,4 +1,6 @@
 //! A click-through DWM surface below the popover keeps its WGC crop and hit region small.
+use std::sync::atomic::{AtomicIsize, Ordering};
+
 use shell_compositor::{CenterMistStyle, HostBackdropController, MonitorBoundsPx, RectPx};
 use windows::Win32::{
     Foundation::HWND,
@@ -23,54 +25,39 @@ pub(super) struct CenterMist {
     visible: bool,
 }
 
-fn resolve_center_mist_style(runtime: Option<&ShellRuntime>) -> CenterMistStyle {
-    let Some(rt) = runtime else {
-        return CenterMistStyle::default();
-    };
-    let dark = rt.effective_dark_theme();
-    let (frosted, tinted, blur_percent) = {
-        let store = rt
-            .settings_store
+fn resolve_center_mist_style(runtime: Option<&ShellRuntime>, luma: f32) -> CenterMistStyle {
+    let blur_percent = runtime.map_or(100, |rt| {
+        rt.settings_store
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let cfg = store.settings();
-        (
-            cfg.preferences.frosted,
-            cfg.glass_style == shell_win32::dock_store::GlassStyle::Tinted,
-            cfg.preferences.blur,
-        )
-    };
+            .unwrap_or_else(|e| e.into_inner())
+            .settings()
+            .preferences
+            .blur
+    });
     CenterMistStyle {
-        dark,
-        frosted,
-        tinted,
+        luma_percent: (luma * 100.0).round().clamp(0.0, 100.0) as u8,
         blur_percent,
     }
 }
 
-fn mist_bounds(screen: MonitorBoundsPx) -> RectPx {
-    let height = ((screen.bottom - screen.top) as f32 * 0.96).round() as i32;
-    let width = ((height as f32 * 0.72).round() as i32).min(screen.right - screen.left);
-    RectPx {
+/// Ellipse radius, relative to the distance from the screen corner to the far corner of the panel,
+/// at which the fully blurred inner part just covers the panel.
+const MIST_REACH: f32 = 1.965;
+
+/// Blurred area around `card` and the ellipse radius relative to it. The area grows out of the top
+/// right screen corner and stops at the edges of the monitor.
+fn mist_bounds_for_card(screen: MonitorBoundsPx, card: RectPx) -> (RectPx, (f32, f32)) {
+    let wide = (screen.right - card.left).max(1) as f32 * MIST_REACH;
+    let tall = (card.bottom - screen.top).max(1) as f32 * MIST_REACH;
+    let width = (wide.ceil() as i32).min(screen.right - screen.left).max(1);
+    let height = (tall.ceil() as i32).min(screen.bottom - screen.top).max(1);
+    let bounds = RectPx {
         left: screen.right - width,
         top: screen.top,
         right: screen.right,
         bottom: screen.top + height,
-    }
-}
-
-/// Ensures the feathered top-right mist always extends comfortably past `card.left` (e.g. for
-/// standalone MenuBar Network/Battery sheets anchored left of Control Center on compact screens).
-fn mist_bounds_for_card(screen: MonitorBoundsPx, card: RectPx) -> RectPx {
-    let base = mist_bounds(screen);
-    let feather_pad = (card.width() / 2).max(120);
-    let min_left = card.left.saturating_sub(feather_pad).max(screen.left);
-    RectPx {
-        left: base.left.min(min_left),
-        top: base.top,
-        right: base.right,
-        bottom: base.bottom,
-    }
+    };
+    (bounds, (wide / width as f32, tall / height as f32))
 }
 
 /// Keeps `mist_hwnd` immediately behind `popover_hwnd` in Z-order without activating or moving
@@ -91,7 +78,7 @@ pub(crate) fn keep_center_mist_behind_popover(mist_hwnd: isize, popover_hwnd: is
         }
         let _ = SetWindowPos(
             mist,
-            Some(pop),
+            Some(raise_bar_behind(pop)),
             0,
             0,
             0,
@@ -101,12 +88,32 @@ pub(crate) fn keep_center_mist_behind_popover(mist_hwnd: isize, popover_hwnd: is
     }
 }
 
-impl CenterMist {
-    pub(super) fn tint_rgba(&self) -> [f32; 4] {
-        self.style.tint_rgba()
-    }
+/// Bar window of the monitor showing the mist.
+static BAR_ABOVE_MIST: AtomicIsize = AtomicIsize::new(0);
 
-    fn new(bounds: RectPx, style: CenterMistStyle) -> Result<Self, String> {
+/// Puts the visible bar right behind `popover` and returns the window the mist belongs behind, so
+/// the mist never covers the bar.
+fn raise_bar_behind(popover: HWND) -> HWND {
+    let bar = HWND(BAR_ABOVE_MIST.load(Ordering::Acquire) as *mut _);
+    // SAFETY: both calls tolerate stale window handles and only change the window order.
+    let raised = unsafe {
+        IsWindowVisible(bar).as_bool()
+            && SetWindowPos(
+                bar,
+                Some(popover),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+            )
+            .is_ok()
+    };
+    if raised { bar } else { popover }
+}
+
+impl CenterMist {
+    fn new(bounds: RectPx, reach: (f32, f32), style: CenterMistStyle) -> Result<Self, String> {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW
@@ -147,6 +154,7 @@ impl CenterMist {
                 mist.hwnd,
                 bounds.width(),
                 bounds.height(),
+                reach,
                 style,
             )
             .map_err(|e| e.to_string())?,
@@ -159,7 +167,7 @@ impl CenterMist {
         unsafe {
             SetWindowPos(
                 HWND(self.hwnd as *mut _),
-                Some(HWND(popover as *mut _)),
+                Some(raise_bar_behind(HWND(popover as *mut _))),
                 rect.left,
                 rect.top,
                 rect.width(),
@@ -168,6 +176,11 @@ impl CenterMist {
             )
         }
         .map_err(|e| e.to_string())?;
+        if !self.visible
+            && let Some(backdrop) = &self.backdrop
+        {
+            backdrop.fade_in(90);
+        }
         self.visible = true;
         Ok(())
     }
@@ -196,20 +209,22 @@ impl PopoverController {
         runtime: Option<&ShellRuntime>,
         defer_show: bool,
     ) -> Result<(), String> {
-        let bounds = mist_bounds_for_card(monitor, card);
-        let style = resolve_center_mist_style(runtime);
+        let (bounds, reach) = mist_bounds_for_card(monitor, card);
+        let style = resolve_center_mist_style(runtime, self.backdrop_luma);
         let recreated = self
             .mist
             .as_ref()
             .is_none_or(|mist| mist.bounds != bounds || mist.style != style);
         if recreated {
-            self.mist = Some(CenterMist::new(bounds, style)?);
+            self.mist = Some(CenterMist::new(bounds, reach, style)?);
         }
         let should_defer = defer_show || self.pending_mist_reveal;
         let popover_hwnd = self.hwnd;
         if let Some(mist) = self.mist.as_mut() {
             if let Some(rt) = runtime {
                 rt.set_center_mist_hwnd(mist.hwnd);
+                let monitor_id = self.last_monitor_ctx.map_or(0, |ctx| ctx.monitor_id);
+                BAR_ABOVE_MIST.store(rt.menubar_hwnd_for_monitor(monitor_id), Ordering::Release);
             }
             if should_defer && !mist.visible {
                 self.pending_mist_reveal = true;
@@ -304,7 +319,7 @@ mod tests {
         use std::time::Duration;
 
         let bounds = shell_compositor::get_primary_monitor_bounds_px();
-        let host = CenterMist::new(mist_bounds(bounds), CenterMistStyle::default()).unwrap();
+        let host = CenterMist::new(panel_mist(bounds), (1., 1.), CenterMistStyle::default()).unwrap();
         let hwnd = HWND(host.hwnd as *mut _);
         unsafe {
             windows::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(
@@ -353,13 +368,8 @@ mod tests {
     #[test]
     fn hidden_mist_attaches_blur_and_releases_its_native_window() {
         use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
-        let bounds = mist_bounds(MonitorBoundsPx {
-            left: 0,
-            top: 0,
-            right: 1280,
-            bottom: 720,
-        });
-        let mist = CenterMist::new(bounds, CenterMistStyle::default()).unwrap();
+        let bounds = panel_mist(MonitorBoundsPx::new(0, 0, 1280, 720));
+        let mist = CenterMist::new(bounds, (1., 1.), CenterMistStyle::default()).unwrap();
         let hwnd = HWND(mist.hwnd as *mut _);
         assert!(!unsafe { IsWindowVisible(hwnd) }.as_bool());
         assert!(mist.backdrop.as_ref().unwrap().uses_effect_brush());
@@ -367,24 +377,22 @@ mod tests {
         assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
     }
 
-    #[test]
-    fn mist_is_anchored_to_the_trigger_display_even_at_negative_origins() {
-        let bounds = mist_bounds(MonitorBoundsPx {
-            left: -1920,
-            top: -180,
-            right: 0,
-            bottom: 900,
-        });
-        assert_eq!((bounds.right, bounds.top), (0, -180));
-        assert!(bounds.width() > 700 && bounds.height() > 1000);
-        assert!(bounds.left >= -1920 && bounds.bottom <= 900);
+    fn panel_mist(screen: MonitorBoundsPx) -> RectPx {
+        let card = RectPx::new(screen.right - 342, screen.top + 64, screen.right - 12, screen.top + 516);
+        mist_bounds_for_card(screen, card).0
+    }
 
-        // Standalone Network / Battery sheet positioned further left still stays inside mist.
-        let compact = MonitorBoundsPx::new(0, 0, 1280, 720);
-        let left_card = RectPx::new(620, 34, 940, 452);
-        let expanded = mist_bounds_for_card(compact, left_card);
-        assert_eq!(expanded.right, compact.right);
-        assert!(expanded.left < left_card.left);
-        assert!(expanded.left >= compact.left);
+    #[test]
+    fn mist_covers_the_whole_panel_before_it_starts_to_fade() {
+        // A roomy monitor left of the primary one, and a small one that clips the mist.
+        for screen in [MonitorBoundsPx::new(-2560, -180, 0, 1420), MonitorBoundsPx::new(0, 0, 1280, 720)] {
+            let card = RectPx::new(screen.right - 342, screen.top + 64, screen.right - 12, screen.top + 516);
+            let (bounds, reach) = mist_bounds_for_card(screen, card);
+            assert_eq!((bounds.right, bounds.top), (screen.right, screen.top));
+            assert!(bounds.left >= screen.left && bounds.bottom <= screen.bottom);
+            let x = (screen.right - card.left) as f32 / (bounds.width() as f32 * reach.0);
+            let y = (card.bottom - screen.top) as f32 / (bounds.height() as f32 * reach.1);
+            assert!((x * x + y * y).sqrt() <= 0.721, "{x} {y}");
+        }
     }
 }

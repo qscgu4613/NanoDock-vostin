@@ -101,9 +101,9 @@ pub(crate) fn spawn_status_and_media_poller(
                 // Trim excess Apps Launcher tile icons once the Launcher has been closed & idle.
                 let _ = runtime.poll_due_apps_launcher_icon_trim();
 
-                // Guarded low-frequency working-set trim (once ~15s after startup settles, and at
-                // most once after all overlays stay continuously closed for >= 60s with a >= 120s
-                // cooldown; never while overlays, drag, or fullscreen transitions are active).
+                // Working-set trim, once ~15s after startup settles; never while overlays, drag, or
+                // fullscreen transitions are active. Not repeated later: the next panel would open
+                // slowly and show before its blur.
                 let any_overlay_open = has_any_overlay_open(&runtime);
                 let interaction_active = runtime.is_dock_drag_active()
                     || runtime.fullscreen_active.load(Ordering::Acquire);
@@ -166,6 +166,13 @@ fn sync_status_clock_tick(
         .is_none_or(|(prev_loc, prev_dt)| *prev_loc != locale || *prev_dt != formatted_datetime);
     if !clock_dirty {
         return;
+    }
+    if runtime.is_notification_center_open() {
+        let clock = {
+            let store = runtime.settings_store.lock().unwrap_or_else(|e| e.into_inner());
+            crate::popovers::notification_center::panel_clock(&store.settings().preferences)
+        };
+        runtime.popover_handle.update_if(move |state, _| state.update_panel_clock(clock));
     }
     {
         let mut guard = runtime

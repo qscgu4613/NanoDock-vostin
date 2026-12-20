@@ -113,6 +113,22 @@ struct TrayPixelCacheEntry {
     frame_revision: u64,
     frame_hash: u64,
     is_blank_frame: bool,
+    dark_glyph: bool,
+}
+
+/// `true` for a one-colour black icon, as apps provide for a light taskbar.
+fn is_dark_glyph(rgba: &[u8]) -> bool {
+    let (mut all, mut dark) = (0_u32, 0_u32);
+    for px in rgba.chunks_exact(4) {
+        let alpha = u32::from(px[3]);
+        all += alpha;
+        let low = px[0].min(px[1]).min(px[2]);
+        let high = px[0].max(px[1]).max(px[2]);
+        if high < 110 && high - low < 28 {
+            dark += alpha;
+        }
+    }
+    all > 0 && dark * 100 >= all * 94
 }
 
 /// Bounded per-slot `rune::Pixels` texture cache for real-time System Tray icons.
@@ -170,6 +186,12 @@ impl TrayPixelCache {
         self.entries.get(key).map(|e| e.frame_hash)
     }
 
+    /// `true` when the icon cached for `key` is a black glyph that is drawn white on dark glass.
+    #[inline]
+    pub fn slot_is_dark_glyph(&self, key: &TraySlotCacheKey) -> bool {
+        self.entries.get(key).is_some_and(|e| e.dark_glyph)
+    }
+
     /// Returns `(pixels_id, generation)` of the cached [`Pixels`] handle for `key`, if present.
     #[inline]
     pub fn slot_pixels_signature(&self, key: &TraySlotCacheKey) -> Option<(u64, u64)> {
@@ -206,6 +228,7 @@ impl TrayPixelCache {
             entry.is_blank_frame = is_blank_frame;
             if !is_blank_frame {
                 if let Some((w, h, rgba)) = provide_straight_rgba() {
+                    entry.dark_glyph = is_dark_glyph(&rgba);
                     let ok = load_straight_rgba(&entry.pixels, w, h, rgba);
                     entry.has_icon = ok;
                     if ok {
@@ -219,9 +242,11 @@ impl TrayPixelCache {
         }
 
         let pixels = Pixels::new();
+        let mut dark_glyph = false;
         let has_icon = if is_blank_frame {
             false
         } else if let Some((w, h, rgba)) = provide_straight_rgba() {
+            dark_glyph = is_dark_glyph(&rgba);
             let ok = load_straight_rgba(&pixels, w, h, rgba);
             if ok {
                 self.upload_count = self.upload_count.saturating_add(1);
@@ -238,6 +263,7 @@ impl TrayPixelCache {
                 frame_revision,
                 frame_hash: effective_hash,
                 is_blank_frame,
+                dark_glyph,
             },
         );
         (pixels, has_icon)
@@ -294,6 +320,8 @@ pub struct TrayIconViewItem {
     /// `true` while unread blink detection is active (`>= 2` switches in `1.6 s`; cleared after
     /// `2.2 s` idle or user click).
     pub is_blinking: bool,
+    /// Black one-colour icon, drawn white on the dark glass.
+    pub dark_glyph: bool,
 }
 
 impl TrayIconViewItem {
@@ -310,6 +338,7 @@ impl TrayIconViewItem {
             frame_hash: BLANK_FRAME_HASH,
             is_blank_frame: false,
             is_blinking: false,
+            dark_glyph: false,
         }
     }
 

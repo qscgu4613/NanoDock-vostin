@@ -140,6 +140,7 @@ fn try_invoke_overflow_flyout_tray_icon(
     let mut last_diagnostics = String::new();
     let mut diagnostic_polls = 0u32;
     while !invoked && started.elapsed() < Duration::from_millis(TRAY_UIA_OVERFLOW_WAIT_MS) {
+        ctx.keep_transparent();
         if expected_rect.is_none()
             && let Some(rc) = explorer_tray_icon_rect_direct(item.hwnd, item.uid, target.ident_guid)
         {

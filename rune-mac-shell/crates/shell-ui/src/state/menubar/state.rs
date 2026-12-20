@@ -38,6 +38,8 @@ pub struct MenuBarState {
     pub brightness_icon: bool,
     pub color_icons:bool,
     pub tray_background:u32,
+    /// Brightness (`0.0..=1.0`) of the screen behind the bar, sampled when it appears.
+    pub backdrop_luma: f32,
     pub blur_percent: u32,
     pub apple_icon: bool,
     pub show_network: bool,
@@ -149,6 +151,9 @@ pub struct MenuBarState {
     pub clock_rect_dip: [f32; 4],
 }
 
+/// Short slide accompanying the fade when the bar appears or leaves.
+const BAR_SLIDE_DIP: f32 = 12.0;
+
 impl Default for MenuBarState {
     fn default() -> Self {
         Self {
@@ -168,6 +173,7 @@ impl Default for MenuBarState {
             brightness_icon:false,
             color_icons:true,
             tray_background:2,
+            backdrop_luma: 0.3,
             blur_percent: 100,
             apple_icon:false,
             show_network: true,
@@ -298,14 +304,30 @@ impl MenuBarState {
     /// Drives smooth fullscreen slide-out (`-MENUBAR_HEIGHT_DIP`, alpha `0.0`) or slide-in
     /// (`0.0`, alpha `1.0`) via Rune's `Live` spring animation (or instant snap under Reduce Motion).
     pub fn set_fullscreen_hidden(&mut self, hidden: bool) {
+        if hidden {
+            let _ = self.collapse_tray_card();
+            self.tray_anim.snap(0.0);
+            self.tray_anim_armed = false;
+        }
         let target_offset = if hidden {
-            [0.0, -crate::menubar::MENUBAR_HEIGHT_DIP]
+            [0.0, -BAR_SLIDE_DIP]
         } else {
             [0.0, 0.0]
         };
         let target_opacity = if hidden { 0.0 } else { 1.0 };
         set_live2_with_motion(&self.fullscreen_offset, target_offset, self.reduce_motion);
         set_live_with_motion(&self.fullscreen_opacity, target_opacity, self.reduce_motion);
+    }
+
+    /// Closes the tray card without touching the remembered layout. Returns `true` if it was open.
+    pub fn collapse_tray_card(&mut self) -> bool {
+        if !self.tray_expanded {
+            return false;
+        }
+        let now = self.last_tray_poll_now.unwrap_or(0.0);
+        let _ = self.set_tray_expanded_animated(false, now, false);
+        crate::menubar::clear_tray_card(self.monitor_id);
+        true
     }
 
     /// Synchronizes `clock_date_live` and `clock_time_live` from `self.clock_text` without

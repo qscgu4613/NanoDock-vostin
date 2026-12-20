@@ -87,6 +87,12 @@ fn fetch_small_https_text(url: &str, accept: &str) -> Result<String, String> {
     let config = Config::builder()
         .timeout_global(Some(Duration::from_secs(MANIFEST_TIMEOUT_SECS)))
         .max_redirects(5)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build();
     let agent: ureq::Agent = config.into();
     let resp = agent
@@ -225,6 +231,12 @@ where
     let config = Config::builder()
         .timeout_global(Some(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS)))
         .max_redirects(5)
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build();
     let agent: ureq::Agent = config.into();
     let resp = agent

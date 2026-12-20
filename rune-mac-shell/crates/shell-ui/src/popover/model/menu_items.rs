@@ -1,5 +1,32 @@
 use std::sync::Arc;
 
+/// Large square action at the top of a top-bar menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MenuTile {
+    pub id: String,
+    pub label: String,
+    pub active: bool,
+    pub enabled: bool,
+}
+
+impl MenuTile {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self { id: id.into(), label: label.into(), active: false, enabled: true }
+    }
+
+    #[must_use]
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
 /// Single entry inside a [`super::content::PopoverContent::Menu`] dropdown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PopoverMenuItem {
@@ -22,6 +49,8 @@ pub enum PopoverMenuItem {
     },
     Header(String),
     Separator,
+    /// Row of tiles. Its presence, even empty, gives the whole menu the large top-bar style.
+    Tiles(Vec<MenuTile>),
 }
 
 impl PopoverMenuItem {
@@ -93,7 +122,7 @@ impl PopoverMenuItem {
     pub fn enabled(mut self, enabled: bool) -> Self {
         match &mut self {
             Self::Action { enabled: e, .. } | Self::Submenu { enabled: e, .. } => *e = enabled,
-            Self::Header(_) | Self::Separator => {}
+            Self::Header(_) | Self::Separator | Self::Tiles(_) => {}
         }
         self
     }
@@ -133,7 +162,7 @@ impl PopoverMenuItem {
                 id.as_str()
             }),
             Self::Submenu { id, .. } => Some(id.as_str()),
-            Self::Header(_) | Self::Separator => None,
+            Self::Header(_) | Self::Separator | Self::Tiles(_) => None,
         }
     }
 
@@ -148,7 +177,7 @@ impl PopoverMenuItem {
                 label.as_str()
             }),
             Self::Submenu { label, .. } => Some(label.as_str()),
-            Self::Header(_) | Self::Separator => None,
+            Self::Header(_) | Self::Separator | Self::Tiles(_) => None,
         }
     }
 
@@ -166,7 +195,7 @@ impl PopoverMenuItem {
                     *destructive
                 }
             }
-            Self::Submenu { .. } | Self::Header(_) | Self::Separator => false,
+            Self::Submenu { .. } | Self::Header(_) | Self::Separator | Self::Tiles(_) => false,
         }
     }
 }

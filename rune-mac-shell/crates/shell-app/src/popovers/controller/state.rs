@@ -45,6 +45,8 @@ pub struct PopoverController {
     pub(super) backdrop: Option<HostBackdropController>,
     pub(super) mist: Option<super::mist::CenterMist>,
     pub(super) pending_mist_reveal: bool,
+    /// Brightness of the screen behind the open popover, sampled before it appeared.
+    pub(super) backdrop_luma: f32,
     pub(crate) capture: Option<crate::os_services::live_window_capture::dock::worker::BackdropCapture>,
     pub(crate) lens_backdrop_tint: Option<macos_optical::LensBackdropTint>,
     pub(super) allow_screenshots: bool,
@@ -81,7 +83,7 @@ impl PopoverController {
         if !self.release_on_close {
             0.0
         } else if shell_ui::popover::has_center_mist(content) {
-            4.0
+            12.0
         } else {
             POPOVER_SHADOW_MARGIN_DIP
         }
@@ -103,6 +105,7 @@ impl PopoverController {
             allow_screenshots: true,
             mist: None,
             pending_mist_reveal: false,
+            backdrop_luma: 0.3,
             dismiss_guard: None,
             volume_hud: None,
             slider_rect_win_dip: Arc::new(Mutex::new(None)),

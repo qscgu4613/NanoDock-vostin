@@ -47,6 +47,12 @@ fn format_macos_datetime_produces_expected_string() {
             && live_zh_hk.contains(':')
     );
     assert!(live_en.contains("  ") && live_en.contains(':'));
+    for label in [&live_zh, &live_zh_tw, &live_zh_hk, &live_en] {
+        assert_eq!(label.matches(':').count(), 2);
+        let seconds = label.rsplit(':').next().unwrap();
+        assert_eq!(seconds.len(), 2);
+        assert!(seconds.parse::<u16>().unwrap() < 60);
+    }
     let _ = detect_system_locale_is_zh();
     let _ = detect_system_locale();
 }

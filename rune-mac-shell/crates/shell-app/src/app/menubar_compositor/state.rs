@@ -7,6 +7,7 @@ use shell_compositor::{
     get_hwnd_dpi_scale, set_menubar_fullscreen_hidden,
 };
 use shell_ui::MenuBarBackdropMode;
+use shell_ui::menubar::{bar_surfaces, bar_surfaces_revision};
 use shell_win32::MonitorMetrics;
 
 use crate::layout::{
@@ -51,6 +52,23 @@ pub(crate) struct MenuBarCompositorState {
     pub(crate) surface_subclass: Option<MenuSurfaceSubclass>,
     pub(crate) pending_dpi_slot: Option<Arc<PendingDpiSlot>>,
     pub(crate) backdrop: Option<HostBackdropController>,
+    /// Rectangles last applied with `SetWindowRgn`.
+    window_region: Vec<(i32, i32, i32, i32)>,
+    /// Layout revision of the glass panes last mirrored into the blur and the window region.
+    surfaces_revision: u64,
+}
+
+/// Records a failed bar blur update, at most once every ten seconds.
+fn log_blur_failure(err: &dyn std::fmt::Display) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_WARN_SECS: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if now.saturating_sub(LAST_WARN_SECS.load(Ordering::Relaxed)) >= 10 {
+        LAST_WARN_SECS.store(now, Ordering::Relaxed);
+        shell_win32::log_warn(format!("menu bar blur update failed, retrying: {err}"));
+    }
 }
 
 impl MenuBarCompositorState {
@@ -67,7 +85,7 @@ impl MenuBarCompositorState {
             window_handle: None,
             hwnd: 0,
             dpi_scale: layout.scale.max(0.5) as f32,
-            size_dip: layout.menubar_size_dip,
+            size_dip: layout.menubar_window_size_dip(),
             backdrop_mode: MenuBarBackdropMode::TahoeTransparent,
             reduce_transparency: false,
             tray_background: 2,
@@ -78,6 +96,8 @@ impl MenuBarCompositorState {
             surface_subclass: None,
             pending_dpi_slot: None,
             backdrop: None,
+            window_region: Vec::new(),
+            surfaces_revision: 0,
         }
     }
 
@@ -101,48 +121,116 @@ impl MenuBarCompositorState {
         self
     }
 
-    pub(crate) fn desired_backdrop_region(&self) -> Option<(BackdropRegion, f32)> {
+    /// One blurred region per glass pane, or `None` while nothing should be blurred.
+    pub(crate) fn desired_backdrop_regions(&self) -> Option<Vec<BackdropRegion>> {
         if self.fullscreen_hidden
             || self.reduce_transparency
-            || self.backdrop_mode == MenuBarBackdropMode::TahoeTransparent
             || self.tray_background == 1
             || self.blur_percent == 0
         {
             return None;
         }
-        if self.size_dip.0 > 0.0 && self.size_dip.1 > 0.0 {
-            Some((
-                BackdropRegion::new(0.0, 0.0, self.size_dip.0, self.size_dip.1, 0.0),
-                self.dpi_scale.max(0.5),
-            ))
-        } else {
-            None
-        }
+        let regions: Vec<BackdropRegion> = bar_surfaces(self.monitor_id, self.is_primary)
+            .iter()
+            .map(|s| BackdropRegion::new(s.rect[0], s.rect[1], s.rect[2], s.rect[3], s.radius))
+            .collect();
+        (!regions.is_empty()).then_some(regions)
     }
 
     pub(crate) fn reconcile_backdrop_visibility(&mut self, force_update: bool) {
-        let desired = self.desired_backdrop_region();
-        if let Some(backdrop) = self.backdrop.as_mut() {
-            match desired {
-                Some((region, scale)) => {
-                    if force_update || !self.backdrop_visible_applied {
-                        match backdrop.update_region(region, scale) {
-                            Ok(()) => self.backdrop_visible_applied = true,
-                            Err(err) => eprintln!(
-                                "[shell-app] MenuBar HostBackdrop update_region failed: {err}"
-                            ),
+        // The window region uncovers the tray card, so its blur has to be in place by then.
+        self.update_backdrop_regions(force_update);
+        self.sync_window_region();
+    }
+
+    fn update_backdrop_regions(&mut self, force_update: bool) {
+        let desired = self.desired_backdrop_regions();
+        let scale = self.dpi_scale.max(0.5);
+        let Some(backdrop) = self.backdrop.as_mut() else {
+            self.backdrop_visible_applied = false;
+            return;
+        };
+        match desired {
+            Some(regions) => {
+                if force_update || !self.backdrop_visible_applied {
+                    let appearing = !self.backdrop_visible_applied;
+                    let result = backdrop.update_regions_with_smoothing(&regions, scale, 0.0);
+                    if shell_win32::is_debug_log_enabled() {
+                        shell_win32::log_info(format!(
+                            "bar blur: regions={} appearing={appearing} result={result:?} {}",
+                            regions.len(),
+                            backdrop.debug_state(),
+                        ));
+                    }
+                    match result {
+                        Ok(()) => {
+                            if appearing {
+                                backdrop.fade_in(140);
+                            }
+                            self.backdrop_visible_applied = true;
+                        }
+                        Err(err) => {
+                            // Not applied, so the next frame tries again; otherwise an opened card
+                            // would stay without its blur until it closes.
+                            self.backdrop_visible_applied = false;
+                            log_blur_failure(&err);
                         }
                     }
                 }
-                None => {
-                    if force_update || self.backdrop_visible_applied {
-                        let _ = backdrop.hide();
-                        self.backdrop_visible_applied = false;
-                    }
+            }
+            None => {
+                if force_update || self.backdrop_visible_applied {
+                    let _ = backdrop.hide();
+                    self.backdrop_visible_applied = false;
+                    shell_win32::log_info("bar blur: hidden");
                 }
             }
-        } else {
-            self.backdrop_visible_applied = false;
+        }
+    }
+
+    /// Limits the bar window to its glass, so that clicks anywhere else reach the window below.
+    fn sync_window_region(&mut self) {
+        const MARGIN_DIP: f32 = 8.0;
+        if self.hwnd == 0 {
+            return;
+        }
+        let surfaces = bar_surfaces(self.monitor_id, self.is_primary);
+        if surfaces.is_empty() {
+            return;
+        }
+        let scale = self.dpi_scale.max(0.5);
+        let middle = self.size_dip.0 * 0.5;
+        let mut strips = [[f32::MAX, f32::MIN]; 2];
+        let mut rects = Vec::with_capacity(3);
+        let px = |v: f32| (v * scale).round() as i32;
+        for surface in &surfaces {
+            let [x, y, w, h] = surface.rect;
+            if surface.card {
+                rects.push((
+                    px(x - MARGIN_DIP),
+                    px(y - MARGIN_DIP),
+                    px(x + w + MARGIN_DIP),
+                    px(y + h + MARGIN_DIP),
+                ));
+            } else {
+                let strip = &mut strips[usize::from(x + w * 0.5 > middle)];
+                *strip = [strip[0].min(x), strip[1].max(x + w)];
+            }
+        }
+        let bar_height = px(shell_ui::MENUBAR_HEIGHT_DIP);
+        for (index, [left, right]) in strips.into_iter().enumerate() {
+            if right > left {
+                // Both ends reach the screen edge, where the pointer arrives without aiming.
+                let left = if index == 0 { 0 } else { px(left - MARGIN_DIP) };
+                let right = if index == 1 { px(self.size_dip.0) } else { px(right + MARGIN_DIP) };
+                rects.push((left, 0, right, bar_height));
+            }
+        }
+        rects.sort_unstable();
+        if rects != self.window_region {
+            shell_win32::apply_window_rect_region(self.hwnd, Some(&rects));
+            shell_win32::log_info(format!("bar region: {rects:?}"));
+            self.window_region = rects;
         }
     }
 
@@ -216,14 +304,14 @@ impl MenuBarCompositorState {
         if self.fullscreen_hidden {
             return;
         }
-        let want_backdrop = !reduce_transparency
-            && mode != MenuBarBackdropMode::TahoeTransparent
-            && tray_background != 1
-            && blur_percent > 0;
-        if !visibility_inputs_changed && self.backdrop_visible_applied == want_backdrop {
+        let want_backdrop = !reduce_transparency && tray_background != 1 && blur_percent > 0;
+        let revision = bar_surfaces_revision();
+        let moved = self.surfaces_revision != revision;
+        if !moved && !visibility_inputs_changed && self.backdrop_visible_applied == want_backdrop {
             return;
         }
-        self.reconcile_backdrop_visibility(visibility_inputs_changed);
+        self.surfaces_revision = revision;
+        self.reconcile_backdrop_visibility(moved || visibility_inputs_changed);
     }
 
     pub(crate) fn begin_fullscreen_hide(&mut self) {
@@ -261,20 +349,10 @@ impl MenuBarCompositorState {
         if self.hwnd == 0 {
             return;
         }
-        let restore_region = self.desired_backdrop_region();
-        match set_menubar_fullscreen_hidden(
-            self.hwnd,
-            false,
-            self.backdrop.as_mut(),
-            restore_region,
-        ) {
-            Ok(()) => {
-                self.backdrop_visible_applied = restore_region.is_some() && self.backdrop.is_some();
-            }
-            Err(err) => {
-                eprintln!("[shell-app] MenuBar begin_fullscreen_show failed: {err}");
-            }
+        if let Err(err) = set_menubar_fullscreen_hidden(self.hwnd, false, None, None) {
+            eprintln!("[shell-app] MenuBar begin_fullscreen_show failed: {err}");
         }
+        self.reconcile_backdrop_visibility(true);
     }
 
     pub(crate) fn finish_fullscreen_show(&mut self) {
@@ -361,6 +439,7 @@ impl MenuBarCompositorState {
         self.backdrop = None;
         self.window_handle = None;
         self.hwnd = 0;
+        self.window_region.clear();
         if old_hwnd != 0 {
             runtime.unregister_own_hwnd(old_hwnd);
         }

@@ -25,7 +25,7 @@ use crate::popovers::{
 use crate::state::ShellRuntime;
 
 use super::popup_geometry::{
-    is_cursor_inside_tray_popup_below_menubar, menubar_rect_from_layout, resolve_tray_icon_rect_px,
+    is_cursor_inside_tray_popup_below_menubar, menubar_rect_for_icon, menubar_rect_from_layout, resolve_tray_icon_rect_px,
 };
 use super::session::{
     ActiveTrayHoverContext, TrayHoverSessionState, TrayHoverWinEventSignal,
@@ -149,6 +149,7 @@ fn handle_tray_pointer_enter_or_move(
         local_tray_rects,
         runtime,
     );
+    let menubar_rect_px = menubar_rect_for_icon(menubar_rect_px, icon_rect_px);
     let anchor_pt_phys = compute_tray_anchor_pt_phys(icon_rect_px, Some(menubar_rect_px));
 
     let action = transition_hover_session_on_move(

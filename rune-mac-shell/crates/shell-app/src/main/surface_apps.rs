@@ -7,7 +7,7 @@ use rune::{App, AppHandle, AppSpec, Display};
 use shell_ui::dock::DockOrientation;
 use shell_ui::{
     AppsLauncherState, DockBoundsDip, DockCallbacks, DockLayoutConfig, DockState,
-    MENUBAR_HEIGHT_DIP, MenuBarCallbacks, MenuBarState, PopoverState,
+    MenuBarCallbacks, MenuBarState, PopoverState,
     SpotlightState, ToastBannerState, UiLocale, menubar_poll, menubar_view,
 };
 use shell_win32::{
@@ -601,7 +601,7 @@ fn build_menubar_app(
         poll: Some(menubar_poll),
         ..AppSpec::new(
             "Rune MenuBar",
-            (initial_menubar_width_dip, MENUBAR_HEIGHT_DIP),
+            (initial_menubar_width_dip, shell_ui::tokens::BAR_WINDOW_HEIGHT_DIP),
             MenuBarState::default,
             menubar_view,
         )

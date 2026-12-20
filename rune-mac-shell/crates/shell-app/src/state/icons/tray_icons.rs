@@ -59,7 +59,7 @@ impl UiIconStore {
                     hash_icon_rgba(entry.icon.as_ref())
                 };
                 let (pixels, cached_has_icon) = cache.sync_slot_lazy(
-                    cache_key,
+                    cache_key.clone(),
                     entry.frame_revision,
                     frame_hash,
                     is_blank_frame,
@@ -99,6 +99,7 @@ impl UiIconStore {
                     frame_hash,
                     is_blank_frame,
                     is_blinking: entry.is_blinking,
+                    dark_glyph: cache.slot_is_dark_glyph(&cache_key),
                 }
             })
             .collect();

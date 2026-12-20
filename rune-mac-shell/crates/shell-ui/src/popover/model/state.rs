@@ -42,6 +42,8 @@ pub struct PopoverState {
     pub locale: UiLocale,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    /// Brightness (`0.0..=1.0`) of the screen behind the popover, sampled when it opens.
+    pub backdrop_luma: f32,
     pub option_alt_held: bool,
     pub motion_config: MotionConfig,
     pub hovered_menu_index: Option<usize>,
@@ -166,6 +168,7 @@ impl PopoverState {
             locale,
             reduce_motion: false,
             reduce_transparency: false,
+            backdrop_luma: 0.3,
             option_alt_held: false,
             motion_config: MotionConfig::default(),
             hovered_menu_index: None,
@@ -655,8 +658,8 @@ impl PopoverState {
                 PopoverContent::ControlCenter(_)
                 | PopoverContent::NetworkMenu(_)
                 | PopoverContent::NotificationCenter(_)
-                | PopoverContent::Battery(_)
-                | PopoverContent::Ime(_)
+                | PopoverContent::Battery(_) => super::super::render::BAR_PANEL_INITIAL_SCALE,
+                PopoverContent::Ime(_)
                 | PopoverContent::SafelyRemove(_)
                 | PopoverContent::AboutPc(_)
                 | PopoverContent::WidgetGallery(_)
@@ -820,6 +823,17 @@ impl PopoverState {
             self.locale = next.locale;
             self.content = PopoverContent::NotificationCenter(next);
             self.sync_notification_icons();
+        }
+    }
+
+    /// Keeps the time at the top of the open time panel current. Returns `true` on a change.
+    pub fn update_panel_clock(&mut self, clock: crate::popover::PanelClock) -> bool {
+        match &mut self.content {
+            PopoverContent::NotificationCenter(nc) if nc.clock != clock => {
+                nc.clock = clock;
+                true
+            }
+            _ => false,
         }
     }
 

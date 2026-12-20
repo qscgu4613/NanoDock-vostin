@@ -336,7 +336,6 @@ fn build_dock_interactive_icon(
     } else {
         let app_id_click = item.app_id.clone();
         let app_id_mid = item.app_id.clone();
-        let app_id_sec = item.app_id.clone();
         interactive_icon = interactive_icon
             .hit()
             .on_press(move |state: &mut DockState, _tx: &mut Tx| {
@@ -357,17 +356,6 @@ fn build_dock_interactive_icon(
                     && let Some(cb) = &state.callbacks.on_middle_click_app
                 {
                     cb(&app_id_mid);
-                }
-            })
-            .on_secondary_press(move |state: &mut DockState, _pt, _| {
-                if state.is_dragging() {
-                    return;
-                }
-                if let Some(current_idx) = state.find_live_app_index(&app_id_sec) {
-                    let anchor_x = state.slot_anchor_x_dip(current_idx);
-                    if let Some(cb) = &state.callbacks.on_secondary_click_app {
-                        cb(&app_id_sec, anchor_x);
-                    }
                 }
             });
     }
@@ -536,15 +524,6 @@ pub(super) fn downloads_stack_icon_and_dot(
                 cb(false, anchor_x);
             }
         })
-        .on_secondary_press(move |state: &mut DockState, _pt, _| {
-            if state.is_dragging() {
-                return;
-            }
-            let anchor_x = state.slot_anchor_x_dip(slot_idx);
-            if let Some(cb) = &state.callbacks.on_downloads_stack_click {
-                cb(true, anchor_x);
-            }
-        })
         .child(icon_visual);
 
     let mut dot_spacer = el()
@@ -656,15 +635,6 @@ pub(super) fn recycle_bin_icon_and_dot(
             let anchor_x = state.slot_anchor_x_dip(slot_idx);
             if let Some(cb) = &state.callbacks.on_recycle_bin_click {
                 cb(false, anchor_x);
-            }
-        })
-        .on_secondary_press(move |state: &mut DockState, _pt, _| {
-            if state.is_dragging() {
-                return;
-            }
-            let anchor_x = state.slot_anchor_x_dip(slot_idx);
-            if let Some(cb) = &state.callbacks.on_recycle_bin_click {
-                cb(true, anchor_x);
             }
         })
         .child(icon_visual);

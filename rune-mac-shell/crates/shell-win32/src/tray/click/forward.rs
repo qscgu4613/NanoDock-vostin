@@ -15,6 +15,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetForegroundWindow, IsWindow, PostMessageW, WM_NULL,
 };
 
+use crate::dpi::physical_point_to_window_coordinates;
 use crate::window_tracker::ScreenRectPx;
 use crate::{Result, ShellWin32Error};
 
@@ -138,11 +139,18 @@ fn post_live_callback_messages(req: &LiveCallbackPost<'_>) -> (bool, bool, bool,
         req.anchor_pt_phys.1,
     ));
 
+    // The menu of a protected process stays where the app puts it, so the position has to be right
+    // in the app's own coordinates. Other menus are moved below the icon after they open.
+    let anchor = if req.target_uipi {
+        physical_point_to_window_coordinates(req.effective.hwnd, req.anchor_pt_phys)
+    } else {
+        req.anchor_pt_phys
+    };
     let messages = pack_tray_click_messages_with_anchor(
         req.effective,
         req.kind,
         req.cursor_pt_phys,
-        req.anchor_pt_phys,
+        anchor,
     );
     let mut all_ok = true;
     let mut access_denied = false;
@@ -622,6 +630,15 @@ struct PreparedClickDispatch {
     early_outcome: Option<TrayClickOutcome>,
 }
 
+/// Whether an icon of a protected process whose `uVersion` is unknown should get the v4 layout.
+///
+/// Its menu cannot be moved below the icon afterwards, so the click has to carry the position,
+/// which only v4 does. Icons registered by GUID with `uid == 0` have the same `lParam` in both
+/// layouts, so an older app still understands the click.
+pub(in crate::tray) fn should_assume_v4_layout(icon: &TrayIconEntry) -> bool {
+    icon.version == 0 && icon.uid == 0 && icon.guid.is_some()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_and_dispatch_live_or_unposted(
     item: &TrayIconEntry,
@@ -649,6 +666,9 @@ fn prepare_and_dispatch_live_or_unposted(
             version_verified,
             authoritative_class,
         );
+        if target_uipi && !*version_verified && should_assume_v4_layout(effective) {
+            effective.version = NOTIFYICON_VERSION_4;
+        }
         let expanded_pids = collect_expanded_tree_pids(effective, pids);
         let align_pids: HashSet<u32> = expanded_pids.iter().copied().collect();
         arm_click_align(
@@ -785,6 +805,13 @@ pub fn forward_tray_click_with_anchor(
         mut version_verified,
         mut authoritative_class,
     } = resolve_click_target_entry(item);
+
+    // A forwarded click crashes Explorer inside `bthprops.cpl`, so open the Bluetooth settings
+    // instead of handing the click to the icon's window.
+    if explorer_allowlisted == Some(ExplorerAllowlistedTrayGuid::Bluetooth) {
+        open_explorer_allowlisted_fallback(ExplorerAllowlistedTrayGuid::Bluetooth)?;
+        return Ok(TrayClickOutcome::Delivered);
+    }
 
     let effective_icon_rect = menubar_rect_px
         .filter(|b| !b.is_empty())

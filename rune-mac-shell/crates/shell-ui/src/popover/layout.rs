@@ -64,11 +64,74 @@ pub const POPOVER_SUBMENU_GAP_DIP: f32 = 4.0;
 /// Reserved trailing chevron width + gap (in DIPs) for [`PopoverMenuItem::Submenu`] rows.
 const MENU_SUBMENU_CHEVRON_RESERVE_DIP: f32 = 24.0;
 
+/// Row geometry of a menu, shared by sizing, rendering and hit testing.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MenuMetrics {
+    pub large: bool,
+    pub pad: f32,
+    pub gap: f32,
+    pub row: f32,
+    header: f32,
+    separator: f32,
+    pub radius: f32,
+}
+
+impl MenuMetrics {
+    pub(super) fn of(items: &[PopoverMenuItem]) -> Self {
+        if items.iter().any(|it| matches!(it, PopoverMenuItem::Tiles(_))) {
+            Self {
+                large: true,
+                pad: 10.0,
+                gap: 0.0,
+                row: 45.0,
+                header: 34.0,
+                separator: 13.0,
+                radius: 34.0,
+            }
+        } else {
+            Self {
+                large: false,
+                pad: POPOVER_MENU_PADDING_DIP,
+                gap: POPOVER_MENU_ITEM_GAP_DIP,
+                row: POPOVER_MENU_ROW_HEIGHT_DIP,
+                header: POPOVER_MENU_HEADER_HEIGHT_DIP,
+                separator: POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP,
+                radius: crate::tokens::POPOVER_MENU_CORNER_RADIUS_DIP,
+            }
+        }
+    }
+
+    pub(super) fn item(&self, item: &PopoverMenuItem) -> f32 {
+        match item {
+            PopoverMenuItem::Action { .. } | PopoverMenuItem::Submenu { .. } => self.row,
+            PopoverMenuItem::Header(_) => self.header,
+            PopoverMenuItem::Separator => self.separator,
+            PopoverMenuItem::Tiles(tiles) if tiles.is_empty() => 0.0,
+            PopoverMenuItem::Tiles(_) => super::menu_large::TILE_H + 7.0,
+        }
+    }
+}
+
+/// `true` for the large menus opened from the top bar.
+pub fn is_large_menu(content: &PopoverContent) -> bool {
+    matches!(content, PopoverContent::Menu { items, .. } if MenuMetrics::of(items).large)
+}
+
+/// Corner radius of a menu card holding `items`.
+pub fn menu_corner_radius_dip(items: &[PopoverMenuItem]) -> f32 {
+    MenuMetrics::of(items).radius
+}
+
 /// Computes exact `(width_dip, height_dip)` for a single menu card slice (`title` + `items`).
 pub(super) fn compute_single_menu_size_dip(
     title: Option<&str>,
     items: &[PopoverMenuItem],
 ) -> (f32, f32) {
+    let metrics = MenuMetrics::of(items);
+    if metrics.large {
+        let height = metrics.pad * 2.0 + items.iter().map(|it| metrics.item(it)).sum::<f32>();
+        return (270.0, height);
+    }
     let has_check_gutter = items
         .iter()
         .any(|it| matches!(it, PopoverMenuItem::Action { checked: true, .. }));
@@ -105,7 +168,7 @@ pub(super) fn compute_single_menu_size_dip(
                 max_text_w =
                     max_text_w.max(32.0 + estimate_text_width_dip(text, POPOVER_MENU_FONT_SIZE_DIP));
             }
-            PopoverMenuItem::Separator => {}
+            PopoverMenuItem::Separator | PopoverMenuItem::Tiles(_) => {}
         }
     }
     let width = max_text_w
@@ -119,13 +182,7 @@ pub(super) fn compute_single_menu_size_dip(
         row_count += 1;
     }
     for item in items {
-        height += match item {
-            PopoverMenuItem::Action { .. } | PopoverMenuItem::Submenu { .. } => {
-                POPOVER_MENU_ROW_HEIGHT_DIP
-            }
-            PopoverMenuItem::Header(_) => POPOVER_MENU_HEADER_HEIGHT_DIP,
-            PopoverMenuItem::Separator => POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP,
-        };
+        height += metrics.item(item);
     }
     if row_count > 1 {
         height += (row_count - 1) as f32 * POPOVER_MENU_ITEM_GAP_DIP;
@@ -164,7 +221,9 @@ pub fn compute_menu_submenu_layout_dip(
         return None;
     };
     let (pw, ph) = compute_single_menu_size_dip(title.as_deref(), items);
-    let mut trigger_row_y = POPOVER_MENU_PADDING_DIP;
+    let metrics = MenuMetrics::of(items);
+    let sub_gap = if metrics.large { 8.0 } else { POPOVER_SUBMENU_GAP_DIP };
+    let mut trigger_row_y = metrics.pad;
     if title.is_some() {
         trigger_row_y += POPOVER_MENU_TITLE_HEIGHT_DIP + POPOVER_MENU_ITEM_GAP_DIP;
     }
@@ -178,36 +237,29 @@ pub fn compute_menu_submenu_layout_dip(
         && !sub_items.is_empty()
     {
         for item in &items[..target_idx] {
-            let row_h = match item {
-                PopoverMenuItem::Action { .. } | PopoverMenuItem::Submenu { .. } => {
-                    POPOVER_MENU_ROW_HEIGHT_DIP
-                }
-                PopoverMenuItem::Header(_) => POPOVER_MENU_HEADER_HEIGHT_DIP,
-                PopoverMenuItem::Separator => POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP,
-            };
-            trigger_row_y += row_h + POPOVER_MENU_ITEM_GAP_DIP;
+            trigger_row_y += metrics.item(item) + metrics.gap;
         }
         let (sw, sh) = compute_single_menu_size_dip(None, sub_items);
-        let raw_sub_y = (trigger_row_y - POPOVER_MENU_PADDING_DIP).max(0.0);
+        let raw_sub_y = (trigger_row_y - metrics.pad).max(0.0);
         let sub_y = if ph >= sh {
             raw_sub_y.min(ph - sh)
         } else {
             0.0
         };
-        let total_w = pw + POPOVER_SUBMENU_GAP_DIP + sw;
+        let total_w = pw + sub_gap + sw;
         let total_h = ph.max(sub_y + sh);
         let bridge_top = trigger_row_y.min(sub_y);
-        let bridge_bottom = (trigger_row_y + POPOVER_MENU_ROW_HEIGHT_DIP).max(sub_y + sh);
-        let bridge_h = (bridge_bottom - bridge_top).max(POPOVER_MENU_ROW_HEIGHT_DIP);
+        let bridge_bottom = (trigger_row_y + metrics.row).max(sub_y + sh);
+        let bridge_h = (bridge_bottom - bridge_top).max(metrics.row);
 
         let (parent_rect, submenu_rect, bridge_x) = match side {
             MenuSubmenuSide::Right => (
                 [0.0, 0.0, pw, ph],
-                [pw + POPOVER_SUBMENU_GAP_DIP, sub_y, sw, sh],
+                [pw + sub_gap, sub_y, sw, sh],
                 pw,
             ),
             MenuSubmenuSide::Left => (
-                [sw + POPOVER_SUBMENU_GAP_DIP, 0.0, pw, ph],
+                [sw + sub_gap, 0.0, pw, ph],
                 [0.0, sub_y, sw, sh],
                 sw,
             ),
@@ -215,7 +267,7 @@ pub fn compute_menu_submenu_layout_dip(
         return Some(MenuSubmenuLayoutDip {
             parent_rect,
             submenu_rect: Some(submenu_rect),
-            bridge_rect: Some([bridge_x, bridge_top, POPOVER_SUBMENU_GAP_DIP, bridge_h]),
+            bridge_rect: Some([bridge_x, bridge_top, sub_gap, bridge_h]),
             total_size: (total_w, total_h),
             trigger_row_y,
             side,
@@ -241,18 +293,15 @@ pub fn compute_popover_size_dip(content: &PopoverContent) -> (f32, f32) {
             compute_single_menu_size_dip(title.as_deref(), items)
         }
         PopoverContent::ControlCenter(cc) => {
-            (CONTROL_CENTER_WIDTH_DIP, super::floating_panels::control_height(cc))
+            (super::panels::WIDTH, super::panels::control_height(cc))
         }
-        PopoverContent::NetworkMenu(_) => (NETWORK_POPOVER_WIDTH_DIP, NETWORK_POPOVER_HEIGHT_DIP),
+        PopoverContent::NetworkMenu(_) => (super::panels::WIDTH, super::panels::NETWORK_HEIGHT),
         PopoverContent::NotificationCenter(nc) => {
-            let (list_h, _) = compute_notification_center_list_height_dip(nc);
-            let acc_h = compute_nc_accessory_section_height_dip(nc);
-            let height = CC_PAD_DIP * 2.0 + acc_h + list_h + CC_GAP_DIP + NC_FOOTER_HEIGHT_DIP;
-            (NOTIFICATION_CENTER_WIDTH_DIP, height)
+            (super::panels::WIDTH, super::panels_status::time_height(nc))
         }
         PopoverContent::Battery(b) => (
-            BATTERY_POPOVER_WIDTH_DIP,
-            compute_battery_popover_height_dip(b),
+            super::panels::WIDTH,
+            super::panels_status::battery_height(b),
         ),
         PopoverContent::Ime(ime) => (IME_POPOVER_WIDTH_DIP, compute_ime_popover_height_dip(ime)),
         PopoverContent::SafelyRemove(sr) => (
@@ -261,10 +310,10 @@ pub fn compute_popover_size_dip(content: &PopoverContent) -> (f32, f32) {
         ),
         PopoverContent::AboutPc(_) => (ABOUT_PC_WIDTH_DIP, ABOUT_PC_HEIGHT_DIP),
         PopoverContent::Tooltip(label) => {
-            let width = (estimate_text_width_dip(label, 12.0) + 22.0)
+            let width = (estimate_text_width_dip(label, 14.0) + 28.0)
                 .ceil()
-                .clamp(48.0, 280.0);
-            (width, 26.0)
+                .clamp(48.0, 320.0);
+            (width, 34.0)
         }
         PopoverContent::VolumeHud { .. } => (VOLUME_HUD_WIDTH_DIP, VOLUME_HUD_HEIGHT_DIP),
         PopoverContent::DownloadsStack { items, presentation, .. } => {

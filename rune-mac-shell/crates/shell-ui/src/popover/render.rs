@@ -19,8 +19,6 @@ use crate::tokens::{
     VOLUME_HUD_TRACK_HEIGHT_DIP, VOLUME_HUD_TRACK_RADIUS_DIP, VOLUME_HUD_WIDTH_DIP,
 };
 
-use super::battery::battery_popover_body;
-use super::control_center::{control_center_body, network_menu_body};
 use super::icons::{
     PC_MONITOR_ICON, SPEAKER_ICON, SPEAKER_MUTED_ICON,
 };
@@ -29,7 +27,6 @@ use super::menu::{menu_body, submenu_body};
 use super::model::{
     AboutPcState, PopoverContent, PopoverMenuItem, PopoverState, popover_corner_radius_dip,
 };
-use super::notification::notification_center_body;
 use super::safely_remove::safely_remove_body;
 use super::folder_stack::downloads_stack_body;
 use super::stack_editor::stack_editor_body;
@@ -323,11 +320,50 @@ fn build_cascading_menu_popover(
     group
 }
 
+/// Top-bar panels grow out of the button that opened them.
+pub(super) const BAR_PANEL_INITIAL_SCALE: f32 = 0.72;
+const SPRING_BAR_PANEL: Spring = Spring::new(0.34, 0.14);
+
+/// Horizontal origin of that growth inside the panel, below the button's usual place.
+fn bar_panel_origin(content: &PopoverContent) -> Option<f32> {
+    match content {
+        PopoverContent::NetworkMenu(_) => Some(0.10),
+        PopoverContent::Battery(_) => Some(0.26),
+        PopoverContent::ControlCenter(_) => Some(0.40),
+        PopoverContent::NotificationCenter(_) => Some(0.70),
+        _ => None,
+    }
+}
+
+/// Large menus and tooltips fade in; the blur behind them cannot follow a change of size.
+fn glass_card_entrance(s: &PopoverState, group: El) -> El {
+    if s.confirm_flash.is_some() {
+        group.live_opacity(&s.enter_opacity)
+    } else if s.reduce_motion || s.hover_switch_instant {
+        group.live_opacity(s.enter_opacity.smooth(Spring::NONE))
+    } else {
+        group.live_opacity(s.enter_opacity.smooth(Spring::new(0.16, 0.0)))
+    }
+}
+
 fn build_floating_panel_stage(s: &PopoverState, body: El, cfg: &PopoverChromeConfig) -> El {
     let (width, height) = s.card_size_dip();
     let stage = el()
         .key(format!("floating-panel-{}", s.open_generation))
         .size(width, height);
+    let stage = match bar_panel_origin(&s.content) {
+        Some(x) => {
+            let spring = if s.reduce_motion || s.hover_switch_instant {
+                Spring::NONE
+            } else {
+                SPRING_BAR_PANEL
+            };
+            stage
+                .origin(x, 0.0)
+                .live_scale(s.enter_scale.smooth(spring))
+        }
+        None => stage,
+    };
     super::floating_panels::panel_background(stage, s, cfg.radius)
         .live_opacity(s.enter_opacity.smooth(cfg.opacity_spring))
         .on_mount(|state: &mut PopoverState, _: &mut Tx| {
@@ -344,10 +380,19 @@ fn build_popover_body(
     s: &PopoverState,
     dark: bool,
     scale: f32,
-    motion_profile: ShellMotionProfile,
     flash: Option<(&str, super::model::MenuConfirmFlashPhase)>,
 ) -> El {
     match &s.content {
+        PopoverContent::Menu { items, .. } if super::is_large_menu(&s.content) => {
+            super::menu_large::body(
+                items,
+                flash,
+                s.option_alt_held,
+                s.hovered_menu_index,
+                s.open_submenu_index,
+                false,
+            )
+        }
         PopoverContent::Menu { title, items } => menu_body(
             title.as_deref(),
             items,
@@ -358,31 +403,16 @@ fn build_popover_body(
             s.open_submenu_index,
             s.reduce_transparency,
         ),
-        PopoverContent::ControlCenter(cc) => {
-            control_center_body(s, cc, dark, scale, s.reduce_transparency, motion_profile)
-        }
-        PopoverContent::NetworkMenu(net) => {
-            network_menu_body(s, net, dark, scale, motion_profile)
-        }
-        PopoverContent::NotificationCenter(nc) => notification_center_body(
-            s,
-            nc,
-            &s.notification_icons,
-            dark,
-            s.surface_style(),
-            s.reduce_transparency,
-            motion_profile,
-            s.callbacks.on_widget_node_action.clone(),
-        ),
-        PopoverContent::Battery(bat) => {
-            battery_popover_body(bat, dark, scale, s.surface_style(), s.reduce_transparency)
-        }
+        PopoverContent::ControlCenter(cc) => super::panels::control_center(s, cc),
+        PopoverContent::NetworkMenu(net) => super::panels::network(s, net),
+        PopoverContent::NotificationCenter(nc) => super::panels_status::time(s, nc),
+        PopoverContent::Battery(bat) => super::panels_status::battery(bat),
         PopoverContent::Ime(ime) => {
             ime_popover_body(ime, dark, scale, s.surface_style(), s.reduce_transparency)
         }
         PopoverContent::SafelyRemove(sr) => safely_remove_body(sr, dark, s.reduce_transparency),
         PopoverContent::AboutPc(about) => about_pc_body(about, dark),
-        PopoverContent::Tooltip(label) => tooltip_body(label, dark),
+        PopoverContent::Tooltip(label) => tooltip_body(label),
         PopoverContent::VolumeHud {
             level,
             muted,
@@ -514,6 +544,45 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
             items: sub_items, ..
         }) = items.get(open_idx)
     {
+        if super::is_large_menu(&s.content) {
+            let (pr, radius) = (layout.parent_rect, cfg.radius);
+            let part = |key: &str, rect: [f32; 4], body: El| {
+                let key = format!("{key}-{}", s.open_generation);
+                super::menu_large::card(s, key, (rect[2], rect[3]), body, radius)
+                    .absolute(rect[0], rect[1])
+            };
+            let mut group = el()
+                .key(format!("popover-menu-group-{}", s.open_generation))
+                .size(layout.total_size.0, layout.total_size.1)
+                .child(part(
+                    "popover-card",
+                    pr,
+                    build_popover_body(s, dark, scale, flash),
+                ))
+                .child(part(
+                    "popover-submenu-card",
+                    sr,
+                    super::menu_large::body(
+                        sub_items,
+                        flash,
+                        s.option_alt_held,
+                        s.hovered_submenu_item_index,
+                        None,
+                        true,
+                    ),
+                ));
+            if let Some(br) = layout.bridge_rect {
+                group = group.child(
+                    el().key("popover-submenu-bridge")
+                        .absolute(br[0], br[1])
+                        .size(br[2], br[3])
+                        .hit()
+                        .on_hover_change(|_: &mut PopoverState, _, _| {}),
+                );
+            }
+            let group = glass_card_entrance(s, group);
+            return wrap_popover_root_with_shadow_margin(root, group, margin);
+        }
         let group = build_cascading_menu_popover(
             s,
             title.as_deref(),
@@ -529,9 +598,20 @@ pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
         return wrap_popover_root_with_shadow_margin(root, group, margin);
     }
 
-    let body = build_popover_body(s, dark, scale, motion_profile, flash);
+    let body = build_popover_body(s, dark, scale, flash);
     if matches!(s.content, PopoverContent::WindowFan { .. }) {
         return wrap_popover_root_with_shadow_margin(root, body, margin);
+    }
+    if super::is_large_menu(&s.content) || matches!(s.content, PopoverContent::Tooltip(_)) {
+        let key = format!("popover-card-{}", s.open_generation);
+        let (width, height) = s.card_size_dip();
+        let card = super::menu_large::card(s, key, (width, height), body, cfg.radius);
+        let group = el()
+            .key(format!("popover-menu-group-{}", s.open_generation))
+            .size(width, height)
+            .child(card);
+        let group = glass_card_entrance(s, group);
+        return wrap_popover_root_with_shadow_margin(root, group, margin);
     }
     if super::floating_panels::has_center_mist(&s.content) {
         let stage = build_floating_panel_stage(s, body, &cfg);
@@ -658,20 +738,14 @@ pub fn build_volume_hud_tree(level: u8, muted: bool, locale: UiLocale, dark: boo
         )
 }
 
-fn tooltip_body(label: &str, dark: bool) -> El {
-    row()
-        .key("popover-tooltip-body")
-        .w_full()
-        .h_full()
-        .px(10.0)
-        .center()
-        .child(
-            text(label)
-                .key("popover-tooltip-text")
-                .truncate()
-                .font(TextStyle::new(12.0, 500.0))
-                .color(fg_primary(dark)),
-        )
+fn tooltip_body(label: &str) -> El {
+    row().key("popover-tooltip").w_full().h_full().px(14.0).center().child(
+        text(label)
+            .font(TextStyle::new(14.0, 500.0))
+            .color(Color::WHITE)
+            .motion(Spring::NONE)
+            .truncate(),
+    )
 }
 
 

@@ -79,9 +79,9 @@ impl HostBackdropController {
         let old_animatable = self.blur_sigma_animatable;
         self.blur_sigma_animatable = animatable;
 
-        let apply_res = if self.panel_feathered {
-            self.feathered_brush()
-                .and_then(|feathered| self.visual.SetBrush(&feathered))
+        let apply_res = if let Some(reach) = self.mist_reach {
+            self.mist_brush(reach)
+                .and_then(|masked| self.visual.SetBrush(&masked))
         } else {
             self.visual.SetBrush(&self.active_brush)
         };
@@ -144,6 +144,24 @@ impl HostBackdropController {
     /// geometry had to fall back, or `None` when running at full optical fidelity.
     pub fn last_fallback_reason(&self) -> Option<&str> {
         self.last_fallback_reason.as_deref()
+    }
+
+    /// Visibility, opacity and geometry of every blurred region, for the diagnostic log.
+    pub fn debug_state(&self) -> String {
+        let describe = |visual: &windows::UI::Composition::SpriteVisual, shown: bool| {
+            let size = visual.Size().map_or((0.0, 0.0), |s| (s.X, s.Y));
+            let offset = visual.Offset().map_or((0.0, 0.0), |o| (o.X, o.Y));
+            format!(
+                "[shown={shown} visible={:?} opacity={:?} at={offset:?} size={size:?}]",
+                visual.IsVisible().ok(),
+                visual.Opacity().ok(),
+            )
+        };
+        let mut out = describe(&self.visual, self.is_visible);
+        for slot in &self.extra_visuals {
+            out.push_str(&describe(&slot.visual, slot.is_visible));
+        }
+        out
     }
 
     pub(super) fn request_commit(&self) {

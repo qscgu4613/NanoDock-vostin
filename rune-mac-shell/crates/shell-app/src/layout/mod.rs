@@ -381,14 +381,30 @@ impl ShellWindowLayout {
         (w, h)
     }
 
+    /// Size of the bar window. It is taller than the bar itself to hold the tray card; a window
+    /// region limits it to the visible glass.
+    pub fn menubar_window_size_px(&self) -> (u32, u32) {
+        let tall = (f64::from(shell_ui::tokens::BAR_WINDOW_HEIGHT_DIP) * self.scale).round() as u32;
+        (self.menubar_size_px.0, tall.clamp(1, self.monitor_size_px.1.max(1)))
+    }
+
+    /// [`Self::menubar_window_size_px`] in DIPs.
+    pub fn menubar_window_size_dip(&self) -> (f32, f32) {
+        (
+            self.menubar_size_dip.0,
+            (f64::from(self.menubar_window_size_px().1) / self.scale) as f32,
+        )
+    }
+
     /// Physical screen bounding box `(left, top, right, bottom)` for the MenuBar window.
     #[inline]
-    pub const fn menubar_rect_px(&self) -> (i32, i32, i32, i32) {
+    pub fn menubar_rect_px(&self) -> (i32, i32, i32, i32) {
+        let (width, height) = self.menubar_window_size_px();
         (
             self.menubar_pos_px.0,
             self.menubar_pos_px.1,
-            self.menubar_pos_px.0 + self.menubar_size_px.0 as i32,
-            self.menubar_pos_px.1 + self.menubar_size_px.1 as i32,
+            self.menubar_pos_px.0 + width as i32,
+            self.menubar_pos_px.1 + height as i32,
         )
     }
 
@@ -441,7 +457,7 @@ impl ShellWindowLayout {
     /// MenuBar (`WM_NCHITTEST` `ScreenToClient` space, NEVER carrying monitor origin offsets).
     #[inline]
     pub fn menubar_interactive_client_rect_px(&self) -> RectPx {
-        menubar_interactive_client_rect_px(self.menubar_size_px)
+        menubar_interactive_client_rect_px(self.menubar_window_size_px())
     }
 }
 

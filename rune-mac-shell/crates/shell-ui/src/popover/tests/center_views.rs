@@ -357,6 +357,7 @@ fn notification_center_toggles_groups_dismisses_and_opens_widget_settings() {
         accessory_widgets: Vec::new(),
         aod_mode: false,
         locale: UiLocale::ZhCn,
+        ..Default::default()
     };
 
     let initial_sz =
@@ -749,6 +750,7 @@ fn notification_center_bento_accessory_widgets_do_not_overlap_and_are_interactiv
         ],
         aod_mode: false,
         locale: UiLocale::ZhCn,
+        ..Default::default()
     };
 
     let sz = compute_popover_size_dip(&PopoverContent::NotificationCenter(nc.clone()));

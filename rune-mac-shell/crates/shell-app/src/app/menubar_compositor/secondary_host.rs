@@ -151,7 +151,7 @@ fn build_secondary_initial_state(
     init_mb_state.option_alt_held = shared.alt_held;
     init_mb_state.light_wallpaper_top = shared.light_wp;
     init_mb_state.tray_zones_explicit = true;
-    init_mb_state.tray_expanded = shared.shell_rt.tray_is_expanded();
+    init_mb_state.tray_expanded = false;
     let seeded_known_flyout_ids: HashSet<String> = {
         let sess = shared
             .hover_session
@@ -179,7 +179,7 @@ fn build_secondary_app(
         poll: Some(menubar_poll),
         ..AppSpec::new(
             "Rune MenuBar Secondary",
-            sec_layout.menubar_size_dip,
+            sec_layout.menubar_window_size_dip(),
             MenuBarState::default,
             menubar_view,
         )
@@ -253,7 +253,7 @@ fn build_secondary_window_spec(
     WindowSpec::from_app(key, sec_app)
         .options(shell_overlay_window_options(
             sec_layout.menubar_pos_px,
-            Some(sec_layout.menubar_size_px),
+            Some(sec_layout.menubar_window_size_px()),
             true,
             true,
         ))

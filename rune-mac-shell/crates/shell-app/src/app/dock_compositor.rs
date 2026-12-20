@@ -21,6 +21,7 @@ pub(crate) use self::reposition::atomic_set_window_rect_px_unlocked;
 pub(crate) use self::state::DockCompositorState;
 pub(crate) use self::vsync_bridge::{
     DOCK_VSYNC_ENTER_HINT, DOCK_VSYNC_HANDLES, DOCK_VSYNC_HWND, current_dock_vsync_dpi,
+    dispatch_dock_secondary_click,
     keep_open_popover_above_dock, publish_dock_vsync_dpi, shell_dock_poll, shell_dock_view,
 };
 #[cfg(test)]

@@ -658,7 +658,7 @@ fn pure_translation_skips_squircle_path_geometry_rebuild() {
 }
 
 #[test]
-fn attach_center_mist_uses_colorless_translucent_blur_without_gray_veil() {
+fn center_mist_is_one_tinted_blur_that_is_complete_behind_the_panel() {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -684,31 +684,20 @@ fn attach_center_mist_uses_colorless_translucent_blur_without_gray_veil() {
         .expect("CreateWindowExW")
     };
 
-    let controller = HostBackdropController::attach_center_mist(hwnd.0 as isize, 640, 720)
-        .expect("attach_center_mist");
+    let style = CenterMistStyle::default();
+    let reach = (1.0, 1.4);
+    let controller = HostBackdropController::attach_center_mist_styled(hwnd.0 as isize, 640, 720, reach, style)
+        .expect("attach_center_mist_styled");
     assert!(controller.uses_effect_brush());
-    assert_eq!(controller.style().blur_sigma, 40.0);
-    assert_eq!(
-        controller.style().saturation,
-        1.0,
-        "center mist must preserve original backdrop chroma without gray desaturation"
-    );
-    assert_eq!(
-        controller.root.Children().unwrap().Count().unwrap(),
-        1,
-        "center mist must not stack a gray-tinted veil visual above the blur surface"
-    );
-    let mask = controller.mist_alpha_mask().expect("mist_alpha_mask");
+    assert_eq!(controller.style().blur_sigma, style.blur_sigma());
+    assert_eq!(controller.root.Children().unwrap().Count().unwrap(), 1);
+    let mask = controller.mist_alpha_mask(reach).expect("mist_alpha_mask");
     let stops = mask.ColorStops().expect("ColorStops");
-    let first = stops.GetAt(0).unwrap().Color().unwrap();
-    let last = stops.GetAt(stops.Size().unwrap() - 1).unwrap().Color().unwrap();
-    assert_eq!((first.R, first.G, first.B), (255, 255, 255));
-    assert!(
-        (160..=220).contains(&first.A),
-        "center mist peak alpha should stay semi-transparent, got {}",
-        first.A
-    );
-    assert_eq!(last.A, 0, "center mist must fade smoothly to fully transparent");
+    let first = stops.GetAt(0).unwrap();
+    let last = stops.GetAt(stops.Size().unwrap() - 1).unwrap();
+    assert_eq!(first.Color().unwrap().A, 255, "nothing sharp may show through the panel");
+    assert!(first.Offset().unwrap() > 0.7);
+    assert_eq!(last.Color().unwrap().A, 0, "the blur must dissolve into the desktop");
 
     drop(controller);
     unsafe {
@@ -717,58 +706,18 @@ fn attach_center_mist_uses_colorless_translucent_blur_without_gray_veil() {
 }
 
 #[test]
-fn tinted_center_mist_matrix_aligns_with_dock_clear_tinted_and_frosted() {
+fn center_mist_tint_gets_denser_over_bright_backdrops() {
     let neutral = tinted_saturation_color_matrix(1.0, [0.5, 0.5, 0.5, 0.0]);
     assert_eq!(neutral, saturation_color_matrix(1.0));
 
-    let dark_tinted = CenterMistStyle {
-        dark: true,
-        frosted: false,
-        tinted: true,
-        blur_percent: 25,
+    let at = |luma_percent| CenterMistStyle { luma_percent, ..Default::default() };
+    let white_through = |style: CenterMistStyle| {
+        let m = style.color_matrix();
+        m[0] + m[4] + m[8] + m[16]
     };
-    let dark_clear = CenterMistStyle {
-        tinted: false,
-        ..dark_tinted
-    };
-    let dark_frosted = CenterMistStyle {
-        frosted: true,
-        ..dark_tinted
-    };
-    let light_tinted = CenterMistStyle {
-        dark: false,
-        frosted: false,
-        tinted: true,
-        blur_percent: 25,
-    };
-    let light_clear = CenterMistStyle {
-        tinted: false,
-        ..light_tinted
-    };
-    let light_frosted = CenterMistStyle {
-        frosted: true,
-        ..light_tinted
-    };
-    let m_dt = dark_tinted.color_matrix();
-    let m_dc = dark_clear.color_matrix();
-    let m_df = dark_frosted.color_matrix();
-    let m_lt = light_tinted.color_matrix();
-    let m_lc = light_clear.color_matrix();
-    let m_lf = light_frosted.color_matrix();
-    let apply_white = |m: [f32; 20]| m[0] + m[4] + m[8] + m[16];
-    let apply_black = |m: [f32; 20]| m[16];
-    assert!(apply_white(m_dt) < 0.35, "dark tinted mist should strongly darken bright backdrops");
-    assert!(apply_white(m_df) < 0.40, "dark frosted mist should clearly darken bright backdrops");
-    assert!(apply_white(m_dt) < apply_white(m_dc));
-    assert!(apply_white(m_dc) < 0.46, "dark clear mist should noticeably darken bright backdrops");
-    assert!(apply_white(m_lt) < apply_white(m_lc));
-    assert!(apply_white(m_lt) < 0.38, "light tinted mist must darken bright backdrops for white card text");
-    assert!(apply_white(m_lf) < 0.42, "light frosted mist must darken bright backdrops for white card text");
-    assert!(apply_white(m_lc) < 0.48, "light clear mist must darken bright backdrops for white card text");
-    assert!(apply_black(m_dt) < 0.06, "dark mist must keep dark wallpapers deeply dark");
-    assert!(apply_black(m_lt) < 0.08, "light mist must stay dark rather than casting light-gray haze");
-    assert!(apply_black(m_lc) < 0.08, "light clear mist must deepen dark wallpapers without milky gray lift");
-    assert!(dark_tinted.blur_sigma() > 24.0);
+    assert!(at(10).tint_rgba()[3] < at(50).tint_rgba()[3]);
+    assert!(at(50).tint_rgba()[3] < at(100).tint_rgba()[3]);
+    assert!(white_through(at(100)) < 0.48, "white lettering needs a dark ground");
 }
 
 #[test]
@@ -824,6 +773,7 @@ fn set_blur_sigma_updates_animatable_property_in_place_without_rebuilding_brush(
         hwnd.0 as isize,
         320,
         240,
+        (1.0, 1.0),
         CenterMistStyle::default(),
     )
     .expect("attach_center_mist_styled");

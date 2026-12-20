@@ -19,11 +19,17 @@ use crate::watchdog::{UiStage, enter_ui_stage};
 
 use super::super::menubar_compositor::{MenuBarCompositorState, SecondaryMenuBarHost};
 
+fn menubar_dwell_ms(configured_ms: u32, desktop: bool) -> u64 {
+    let ms = u64::from(configured_ms);
+    if desktop { ms / 2 } else { ms }
+}
+
 fn tray_peek_delays(rt: &ShellRuntime) -> (u64, u64) {
     let store = rt.settings_store.lock().unwrap_or_else(|e| e.into_inner());
     let prefs = &store.settings().preferences;
     if prefs.tray_visibility != 0 {
-        (prefs.tray_delay.into(), prefs.hide_delay.into())
+        let desktop = rt.active_foreground_hwnd.load(Ordering::Acquire) == 0;
+        (menubar_dwell_ms(prefs.tray_delay, desktop), prefs.hide_delay.into())
     } else {
         (0, shell_win32::PEEK_HIDE_DELAY_MS)
     }
@@ -52,6 +58,8 @@ pub(super) struct PrimaryMenubarFsCtx<'a> {
     pub(super) immersive_hidden: bool,
     pub(super) cursor_opt: Option<(i32, i32)>,
     pub(super) mouse_button_down: bool,
+    /// A button went down since the last tick, even if it is already up again.
+    pub(super) mouse_pressed: bool,
     pub(super) layout: &'a ShellWindowLayout,
     pub(super) runtime: &'a Arc<ShellRuntime>,
     pub(super) menubar_compositor: &'a Arc<Mutex<MenuBarCompositorState>>,
@@ -62,6 +70,7 @@ pub(super) fn tick_primary_menubar_fullscreen(
     state: &mut PrimaryMenubarFsState,
     ctx: PrimaryMenubarFsCtx<'_>,
 ) -> bool {
+    close_tray_card_on_outside_press(&ctx);
     let hidden = ctx.runtime.tray_hidden_on_monitor(ctx.runtime.primary_monitor_id());
     let events = state.machine.update_with_show_delay(
         ctx.now_ms,
@@ -147,6 +156,74 @@ pub(super) const fn should_suppress_menubar_edge_peek(
     monitor_is_fullscreen || immersive_hidden
 }
 
+/// `true` while the pointer is on the open tray card or between it and the bar.
+fn cursor_over_tray_card(
+    monitor_id: isize,
+    is_primary: bool,
+    cursor: (i32, i32),
+    origin: (i32, i32),
+    scale: f32,
+) -> bool {
+    const TOLERANCE_DIP: f32 = 12.0;
+    let x = (cursor.0 - origin.0) as f32 / scale;
+    let y = (cursor.1 - origin.1) as f32 / scale;
+    shell_ui::menubar::bar_surfaces(monitor_id, is_primary)
+        .iter()
+        .filter(|surface| surface.card)
+        .any(|surface| {
+            let [left, top, width, height] = surface.rect;
+            x >= left - TOLERANCE_DIP
+                && x <= left + width + TOLERANCE_DIP
+                && (0.0..=top + height + TOLERANCE_DIP).contains(&y)
+        })
+}
+
+/// Brightness of the screen where the two halves of the bar are about to appear.
+fn bar_backdrop_luma(layout: &ShellWindowLayout) -> Option<f32> {
+    let monitor = layout.monitor_bounds_px();
+    let scale = (layout.scale as f32).max(0.5);
+    let (left_width, right_width) = ((300.0 * scale) as i32, (470.0 * scale) as i32);
+    let bottom = monitor.top + layout.menubar_height_px();
+    let left = shell_win32::screen_rect_mean_luma(monitor.left, monitor.top, monitor.left + left_width, bottom);
+    let right = shell_win32::screen_rect_mean_luma(monitor.right - right_width, monitor.top, monitor.right, bottom);
+    match (left, right) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// A press outside the open tray card and the bar closes the card, as with any menu.
+fn close_tray_card_on_outside_press(ctx: &PrimaryMenubarFsCtx<'_>) {
+    if !ctx.mouse_pressed {
+        return;
+    }
+    let monitor_id = ctx.runtime.primary_monitor_id();
+    let surfaces = shell_ui::menubar::bar_surfaces(monitor_id, true);
+    if !surfaces.iter().any(|s| s.card) {
+        return;
+    }
+    let monitor = ctx.layout.monitor_bounds_px();
+    let scale = (ctx.layout.scale as f32).max(0.5);
+    let outside = ctx.cursor_opt.is_some_and(|(x, y)| {
+        let x = (x - monitor.left) as f32 / scale;
+        let y = (y - monitor.top) as f32 / scale;
+        !surfaces.iter().any(|surface| {
+            let [left, top, width, height] = surface.rect;
+            (left - 6.0..=left + width + 6.0).contains(&x) && y <= top + height + 6.0
+                && (!surface.card || y >= top - 6.0)
+        })
+    });
+    if outside {
+        ctx.runtime.menubar_handle.update_if(|state, tx| {
+            let closed = state.collapse_tray_card();
+            if closed {
+                tx.wake_after(std::time::Duration::ZERO);
+            }
+            closed
+        });
+    }
+}
+
 fn tick_primary_menubar_fs_peek(state: &mut PrimaryMenubarFsState, ctx: &PrimaryMenubarFsCtx<'_>) {
     let monitor = ctx.layout.monitor_bounds_px();
     let primary_scale = (ctx.layout.scale as f32).max(0.5);
@@ -182,6 +259,7 @@ fn tick_primary_menubar_fs_peek(state: &mut PrimaryMenubarFsState, ctx: &Primary
                 && cx < monitor.right
                 && cy >= monitor.top
                 && cy <= monitor.top + ctx.layout.menubar_height_px() + 4
+                || cursor_over_tray_card(primary_hmon, true, (cx, cy), (monitor.left, monitor.top), primary_scale)
         });
     let primary_popover_open = ctx.runtime.is_menubar_popover_open()
         && (primary_hmon == 0 || ctx.runtime.active_focus_monitor() == primary_hmon);
@@ -213,7 +291,11 @@ fn tick_primary_menubar_fs_peek(state: &mut PrimaryMenubarFsState, ctx: &Primary
     state.peeking = show;
     let mb_hwnd = ctx.runtime.menubar_hwnd();
     let mc_ui = Arc::clone(ctx.menubar_compositor);
+    let luma = show.then(|| bar_backdrop_luma(ctx.layout)).flatten();
     ctx.runtime.menubar_handle.update(move |mb_state, _| {
+        if let Some(luma) = luma {
+            mb_state.backdrop_luma = luma;
+        }
         mb_state.set_fullscreen_hidden(!show);
         if let Ok(mut comp) = mc_ui.lock() {
             if show {
@@ -424,6 +506,7 @@ fn tick_secondary_menubar_fs_peek(
                 && cx < sec_mon.right
                 && cy >= sec_mon.top
                 && cy <= sec_mon.top + sec_layout.menubar_height_px() + 4
+                || cursor_over_tray_card(sec_rt.hmonitor, false, (cx, cy), (sec_mon.left, sec_mon.top), sec_scale)
         });
     let sec_popover_open = ctx.runtime.is_menubar_popover_open()
         && ctx.runtime.active_focus_monitor() == sec_rt.hmonitor;
@@ -461,7 +544,11 @@ fn tick_secondary_menubar_fs_peek(
         sec_rt.fullscreen_peeking.store(show, Ordering::Release);
         let comp_ui = Arc::clone(sec_comp);
         let sec_hwnd = sec_rt.menubar_hwnd.load(Ordering::Acquire);
+        let luma = show.then(|| bar_backdrop_luma(&sec_layout)).flatten();
         sec_rt.app_handle.update(move |state, _| {
+            if let Some(luma) = luma {
+                state.backdrop_luma = luma;
+            }
             state.set_fullscreen_hidden(!show);
             if let Ok(mut c) = comp_ui.lock() {
                 if show {
@@ -481,7 +568,14 @@ fn tick_secondary_menubar_fs_peek(
 
 #[cfg(test)]
 mod tests {
-    use super::should_suppress_menubar_edge_peek;
+    use super::{menubar_dwell_ms, should_suppress_menubar_edge_peek};
+
+    #[test]
+    fn only_desktop_halves_the_top_edge_delay() {
+        assert_eq!(menubar_dwell_ms(1200, true), 600);
+        assert_eq!(menubar_dwell_ms(1200, false), 1200);
+        assert_eq!(menubar_dwell_ms(0, true), 0);
+    }
 
     #[test]
     fn menubar_edge_peek_is_suppressed_in_fullscreen_and_immersive_only() {

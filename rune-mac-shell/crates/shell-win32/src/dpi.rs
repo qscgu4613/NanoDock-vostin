@@ -12,7 +12,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::HiDpi::{
     AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetDpiForWindow,
-    GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI, SetProcessDpiAwarenessContext,
+    GetThreadDpiAwarenessContext, GetWindowDpiAwarenessContext, MDT_EFFECTIVE_DPI,
+    SetProcessDpiAwarenessContext,
     SetThreadDpiAwarenessContext,
 };
 use windows::core::BOOL;
@@ -262,8 +263,11 @@ impl ThreadDpiAwarenessGuard {
     #[must_use = "dropping ThreadDpiAwarenessGuard immediately restores the previous DPI context"]
     #[inline]
     pub fn enter_per_monitor_v2() -> Self {
-        let prev =
-            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        Self::enter(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    }
+
+    fn enter(context: DPI_AWARENESS_CONTEXT) -> Self {
+        let prev = unsafe { SetThreadDpiAwarenessContext(context) };
         let previous = (!prev.0.is_null()).then_some(prev);
         Self {
             previous,
@@ -295,6 +299,54 @@ impl Drop for ThreadDpiAwarenessGuard {
 pub fn with_per_monitor_dpi_awareness_v2<R>(f: impl FnOnce() -> R) -> R {
     let _guard = ThreadDpiAwarenessGuard::enter_per_monitor_v2();
     f()
+}
+
+/// Converts a physical screen point into the screen coordinates `hwnd` itself works in.
+///
+/// Windows scales what a DPI-unaware window reads and sets, but it does not translate a point
+/// sent inside a message, so the sender has to. Returns `pt_phys` unchanged for per-monitor-aware
+/// windows and whenever a query fails.
+pub fn physical_point_to_window_coordinates(hwnd: isize, pt_phys: (i32, i32)) -> (i32, i32) {
+    let context = unsafe { GetWindowDpiAwarenessContext(HWND(hwnd as *mut c_void)) };
+    if context.0.is_null() {
+        return pt_phys;
+    }
+    let monitor_rect = |monitor: HMONITOR| {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool().then_some(info.rcMonitor)
+    };
+    let (monitor, physical) = {
+        let _guard = ThreadDpiAwarenessGuard::enter_per_monitor_v2();
+        let pt = POINT { x: pt_phys.0, y: pt_phys.1 };
+        let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) };
+        (monitor, monitor_rect(monitor))
+    };
+    let seen_by_window = {
+        let _guard = ThreadDpiAwarenessGuard::enter(context);
+        monitor_rect(monitor)
+    };
+    match (physical, seen_by_window) {
+        (Some(from), Some(to)) => map_point_between_rects(pt_phys, from, to),
+        _ => pt_phys,
+    }
+}
+
+fn map_point_between_rects(pt: (i32, i32), from: RECT, to: RECT) -> (i32, i32) {
+    let axis = |v: i32, from_start: i32, from_end: i32, to_start: i32, to_end: i32| {
+        let span = from_end - from_start;
+        if span <= 0 {
+            return v;
+        }
+        let ratio = f64::from(to_end - to_start) / f64::from(span);
+        to_start + (f64::from(v - from_start) * ratio).round() as i32
+    };
+    (
+        axis(pt.0, from.left, from.right, to.left, to.right),
+        axis(pt.1, from.top, from.bottom, to.top, to.bottom),
+    )
 }
 
 /// Enumerates all currently attached physical displays via `EnumDisplayMonitors`,
@@ -606,6 +658,23 @@ mod tests {
         assert!(!list[1].metrics.contains_point_phys(100, 500));
         assert!(list[0].metrics.contains_point_phys(100, 500));
         assert!(list[2].metrics.contains_point_phys(3000, 500));
+    }
+
+    #[test]
+    fn points_follow_the_monitor_rect_a_window_sees() {
+        let rect = |left, top, right, bottom| RECT { left, top, right, bottom };
+        let main = rect(0, 0, 2560, 1600);
+        // 150 %: a DPI-unaware window sees the 2560x1600 screen as 1707x1067.
+        assert_eq!(
+            map_point_between_rects((2294, 383), main, rect(0, 0, 1707, 1067)),
+            (1530, 255)
+        );
+        assert_eq!(map_point_between_rects((2294, 383), main, main), (2294, 383));
+        // A second screen keeps its own origin.
+        assert_eq!(
+            map_point_between_rects((2760, 100), rect(2560, 0, 4480, 1080), rect(1707, 0, 2987, 720)),
+            (1840, 67)
+        );
     }
 
     #[test]

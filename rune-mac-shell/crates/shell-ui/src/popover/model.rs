@@ -35,7 +35,8 @@ pub use control_center::{
 };
 pub(crate) use menu_items::MenuConfirmFlash;
 pub use menu_items::{
-    MenuConfirmFlashPhase, MenuItemHit, MenuSubmenuLayoutDip, MenuSubmenuSide, PopoverMenuItem,
+    MenuConfirmFlashPhase, MenuItemHit, MenuSubmenuLayoutDip, MenuSubmenuSide, MenuTile,
+    PopoverMenuItem,
     PopoverSubmenuChangedCallback,
 };
 pub use state::PopoverState;

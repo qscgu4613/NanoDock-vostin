@@ -1,7 +1,5 @@
 use crate::tokens::{
-    POPOVER_MENU_HEADER_HEIGHT_DIP, POPOVER_MENU_ITEM_GAP_DIP, POPOVER_MENU_PADDING_DIP,
-    POPOVER_MENU_ROW_HEIGHT_DIP, POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP,
-    POPOVER_MENU_TITLE_HEIGHT_DIP, WINDOW_FAN_MAX_CARDS,
+    POPOVER_MENU_ITEM_GAP_DIP, POPOVER_MENU_TITLE_HEIGHT_DIP, WINDOW_FAN_MAX_CARDS,
 };
 
 use super::layout::compute_menu_submenu_layout_dip;
@@ -57,25 +55,20 @@ fn hit_test_menu_slice(
     option_alt_held: bool,
     submenu_parent_index: Option<usize>,
 ) -> Option<MenuItemHit> {
-    let inner_x0 = POPOVER_MENU_PADDING_DIP;
-    let inner_x1 = (menu_w - POPOVER_MENU_PADDING_DIP).max(inner_x0);
+    let metrics = super::layout::MenuMetrics::of(items);
+    let inner_x0 = metrics.pad;
+    let inner_x1 = (menu_w - metrics.pad).max(inner_x0);
     if x_dip < inner_x0 || x_dip > inner_x1 {
         return None;
     }
 
-    let mut cur_y = POPOVER_MENU_PADDING_DIP;
+    let mut cur_y = metrics.pad;
     if title.is_some() {
         cur_y += POPOVER_MENU_TITLE_HEIGHT_DIP + POPOVER_MENU_ITEM_GAP_DIP;
     }
 
     for (idx, item) in items.iter().enumerate() {
-        let row_h = match item {
-            PopoverMenuItem::Action { .. } | PopoverMenuItem::Submenu { .. } => {
-                POPOVER_MENU_ROW_HEIGHT_DIP
-            }
-            PopoverMenuItem::Header(_) => POPOVER_MENU_HEADER_HEIGHT_DIP,
-            PopoverMenuItem::Separator => POPOVER_MENU_SEPARATOR_SLOT_HEIGHT_DIP,
-        };
+        let row_h = metrics.item(item);
         if y_dip >= cur_y && y_dip <= cur_y + row_h {
             match item {
                 PopoverMenuItem::Action { enabled, .. } => {
@@ -105,10 +98,29 @@ fn hit_test_menu_slice(
                         submenu_parent_index,
                     });
                 }
-                PopoverMenuItem::Header(_) | PopoverMenuItem::Separator => {}
+                PopoverMenuItem::Tiles(tiles) if !tiles.is_empty() => {
+                    let width = (inner_x1 - inner_x0 + super::menu_large::TILE_GAP) / tiles.len() as f32;
+                    let slot = (((x_dip - inner_x0) / width) as usize).min(tiles.len() - 1);
+                    let tile = &tiles[slot];
+                    return Some(MenuItemHit {
+                        index: super::menu_large::TILE_INDEX + slot,
+                        id: tile.id.clone(),
+                        enabled: tile.enabled,
+                        destructive: false,
+                        rect_dip: [
+                            inner_x0 + slot as f32 * width,
+                            cur_y,
+                            width - super::menu_large::TILE_GAP,
+                            super::menu_large::TILE_H,
+                        ],
+                        is_submenu: false,
+                        submenu_parent_index,
+                    });
+                }
+                PopoverMenuItem::Header(_) | PopoverMenuItem::Separator | PopoverMenuItem::Tiles(_) => {}
             }
         }
-        cur_y += row_h + POPOVER_MENU_ITEM_GAP_DIP;
+        cur_y += row_h + metrics.gap;
     }
     None
 }

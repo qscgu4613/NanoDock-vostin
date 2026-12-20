@@ -28,7 +28,7 @@ pub use tray_guard::{
     find_explorer_primary_tray_hwnd, notify_display_topology_changed, shell_owner_pid,
     workarea_epoch,
 };
-pub(crate) use tray_guard::{
+pub(crate) use tray_guard::{ cloak_tray_for_borrow, keep_borrowed_trays_transparent,
     is_discoverable_explorer_tray_hwnd, is_native_tray_borrowed, is_own_process_hwnd,
     rehide_visible_taskbars, suppress_discovered_tray_hwnd,
     wait_for_native_taskbar_autohide_settled, with_native_tray_borrow,

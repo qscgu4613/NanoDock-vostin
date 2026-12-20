@@ -306,13 +306,14 @@ pub(crate) fn prepare_menubar_hwnd_unlocked(hwnd: isize, layout: ShellWindowLayo
     if let Err(err) = configure_menubar_overlay_window(hwnd) {
         eprintln!("[shell-app] MenuBar configure_menubar_overlay_window failed: {err}");
     }
-    if validate_surface_size_px(layout.menubar_size_px.0, layout.menubar_size_px.1) {
+    let (width, height) = layout.menubar_window_size_px();
+    if validate_surface_size_px(width, height) {
         let _ = atomic_set_window_rect_px_unlocked(
             hwnd,
             layout.menubar_pos_px.0,
             layout.menubar_pos_px.1,
-            layout.menubar_size_px.0 as i32,
-            layout.menubar_size_px.1 as i32,
+            width as i32,
+            height as i32,
             true,
         );
     }
@@ -614,7 +615,8 @@ pub(crate) fn flush_pending_menubar_reconfigure_unlocked(
     }
 
     if let Some(layout) = next_layout {
-        if !validate_surface_size_px(layout.menubar_size_px.0, layout.menubar_size_px.1) {
+        let (width, height) = layout.menubar_window_size_px();
+        if !validate_surface_size_px(width, height) {
             return;
         }
         // ALL locks released before atomic `SetWindowPos` & `notify_window_geometry_sync_at`!
@@ -622,8 +624,8 @@ pub(crate) fn flush_pending_menubar_reconfigure_unlocked(
             hwnd,
             layout.menubar_pos_px.0,
             layout.menubar_pos_px.1,
-            layout.menubar_size_px.0 as i32,
-            layout.menubar_size_px.1 as i32,
+            width as i32,
+            height as i32,
             true,
         );
         let _ = ensure_menubar_overlay_topmost_interactive(hwnd);
@@ -636,8 +638,8 @@ pub(crate) fn flush_pending_menubar_reconfigure_unlocked(
             hwnd,
             layout.menubar_pos_px.0,
             layout.menubar_pos_px.1,
-            layout.menubar_size_px.0 as i32,
-            layout.menubar_size_px.1 as i32,
+            width as i32,
+            height as i32,
             Some(target_dpi),
         ) {
             eprintln!("[shell-app] MenuBar notify_window_geometry_sync failed: {err}");
@@ -648,8 +650,8 @@ pub(crate) fn flush_pending_menubar_reconfigure_unlocked(
         }
         if let Ok(mut comp) = comp_arc.lock() {
             comp.apply_geometry(
-                layout.menubar_size_dip.0,
-                layout.menubar_size_dip.1,
+                layout.menubar_window_size_dip().0,
+                layout.menubar_window_size_dip().1,
                 layout.scale as f32,
             );
         }

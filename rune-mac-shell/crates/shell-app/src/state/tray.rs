@@ -244,7 +244,7 @@ impl ShellRuntime {
             .map(|e| e.exe_name.to_ascii_lowercase())
             .collect();
         let prev_resident = self.pinned_background_resident_app_ids();
-        let (_ordered, ui_items, persisted_expanded) = self.apply_live_tray_entries(raw_items);
+        let (_ordered, ui_items, _) = self.apply_live_tray_entries(raw_items);
         let next_resident = self.pinned_background_resident_app_ids();
         if prev_resident != next_resident {
             self.rebuild_and_push_dock_items();
@@ -280,7 +280,7 @@ impl ShellRuntime {
                 && !state.is_tray_dragging()
                 && !state.tray_animating()
             {
-                state.tray_expanded = persisted_expanded;
+                state.tray_expanded = false;
             }
             state.set_tray_items_explicit(primary_items);
             if state.tray_animating() || state.tray_peek_animating() {
@@ -299,7 +299,7 @@ impl ShellRuntime {
                     && !state.is_tray_dragging()
                     && !state.tray_animating()
                 {
-                    state.tray_expanded = persisted_expanded;
+                    state.tray_expanded = false;
                 }
                 state.set_tray_items_explicit(sec_items);
                 if state.tray_animating() || state.tray_peek_animating() {

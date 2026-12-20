@@ -373,22 +373,29 @@ fn zoned_time(zone:u32) -> windows::Win32::Foundation::SYSTEMTIME {
 }
 
 impl crate::dock_store::Preferences {
+    /// Time in the configured zone: year, month, day, weekday (`0` is Sunday), hour, minute.
+    pub fn clock_parts(&self) -> (u16, u16, u16, u16, u16, u16) {
+        let st = zoned_time(self.zone);
+        (st.wYear, st.wMonth, st.wDay, st.wDayOfWeek, st.wHour, st.wMinute)
+    }
+
     pub fn clock_text(&self,locale:SystemLocale) -> String {
         let st=zoned_time(self.zone);
+        let second = st.wSecond;
         let (year,month,day,hour,minute)=(st.wYear,st.wMonth,st.wDay,st.wHour,st.wMinute);
         let local=format_macos_datetime_parts_for_locale(month,day,st.wDayOfWeek,hour,minute,locale);
         let date=match self.date_style {
             1=>format!("{year:04}/{month:02}/{day:02}"),
             2=>format!("{year:04}-{month:02}-{day:02}"),
             3=>format!("{month:02}/{day:02}"),
-            _ if !self.twelve_hour=>return local,
+            _ if !self.twelve_hour=>return format!("{local}:{second:02}"),
             _=>local.rsplit_once(' ').map_or("",|(date,_)|date).to_owned(),
         };
         if self.twelve_hour {
             let period=if hour<12 {"AM"}else{"PM"};
-            format!("{date} {period} {}:{minute:02}",(hour+11)%12+1)
+            format!("{date} {period} {}:{minute:02}:{second:02}",(hour+11)%12+1)
         }else{
-            format!("{date} {hour:02}:{minute:02}")
+            format!("{date} {hour:02}:{minute:02}:{second:02}")
         }
     }
 }
@@ -396,14 +403,15 @@ impl crate::dock_store::Preferences {
 /// Formats the live local system clock in macOS MenuBar style for `locale`.
 pub fn format_macos_datetime_for_locale(locale: SystemLocale) -> String {
     let st = unsafe { GetLocalTime() };
-    format_macos_datetime_parts_for_locale(
+    let label = format_macos_datetime_parts_for_locale(
         st.wMonth,
         st.wDay,
         st.wDayOfWeek,
         st.wHour,
         st.wMinute,
         locale,
-    )
+    );
+    format!("{label}:{:02}", st.wSecond)
 }
 
 /// Formats the live local system clock in macOS MenuBar style (`"11月26日 周四 10:31"` when

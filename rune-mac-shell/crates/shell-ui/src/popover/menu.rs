@@ -200,7 +200,7 @@ fn render_menu_separator_row(idx: usize, is_submenu_card: bool, sep_color: Color
         .child(el().w_full().h(1.0).fill(sep_color))
 }
 
-fn attach_menu_action_handlers(
+pub(super) fn attach_menu_action_handlers(
     item_row: El,
     idx: usize,
     is_submenu_card: bool,
@@ -377,6 +377,35 @@ fn render_menu_action_row(
     item_row
 }
 
+pub(super) fn attach_submenu_handlers(item_row: El, idx: usize) -> El {
+    item_row
+        .hit()
+        .on_press(move |state: &mut PopoverState, tx: &mut Tx| {
+            state.hovered_menu_index = Some(idx);
+            state.open_submenu(idx);
+            tx.instant();
+        })
+        .on_hover_change(move |state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
+            if hovered {
+                let need_open = state.open_submenu_index != Some(idx);
+                if state.hovered_menu_index != Some(idx)
+                    || state.hovered_submenu_item_index.is_some()
+                    || need_open
+                {
+                    state.hovered_menu_index = Some(idx);
+                    state.hovered_submenu_item_index = None;
+                    if need_open {
+                        state.open_submenu(idx);
+                    }
+                    tx.instant();
+                }
+            } else if state.hovered_menu_index == Some(idx) {
+                state.hovered_menu_index = None;
+                tx.instant();
+            }
+        })
+}
+
 fn render_menu_submenu_row(
     idx: usize,
     id: &str,
@@ -428,34 +457,7 @@ fn render_menu_submenu_row(
         .fill(row_fill);
 
     if enabled && flash.is_none() && !ctx.is_submenu_card {
-        item_row = item_row
-            .role("menuitem")
-            .label(label.to_string())
-            .hit()
-            .on_press(move |state: &mut PopoverState, tx: &mut Tx| {
-                state.hovered_menu_index = Some(idx);
-                state.open_submenu(idx);
-                tx.instant();
-            })
-            .on_hover_change(move |state: &mut PopoverState, hovered: bool, tx: &mut Tx| {
-                if hovered {
-                    let need_open = state.open_submenu_index != Some(idx);
-                    if state.hovered_menu_index != Some(idx)
-                        || state.hovered_submenu_item_index.is_some()
-                        || need_open
-                    {
-                        state.hovered_menu_index = Some(idx);
-                        state.hovered_submenu_item_index = None;
-                        if need_open {
-                            state.open_submenu(idx);
-                        }
-                        tx.instant();
-                    }
-                } else if state.hovered_menu_index == Some(idx) {
-                    state.hovered_menu_index = None;
-                    tx.instant();
-                }
-            });
+        item_row = attach_submenu_handlers(item_row, idx);
     }
 
     if ctx.has_check_gutter {
@@ -572,6 +574,7 @@ fn render_menu_list(
             PopoverMenuItem::Separator => {
                 render_menu_separator_row(idx, is_submenu_card, palette.sep_color)
             }
+            PopoverMenuItem::Tiles(_) => continue,
             PopoverMenuItem::Action { .. } => {
                 render_menu_action_row(idx, item, flash, &palette, ctx)
             }

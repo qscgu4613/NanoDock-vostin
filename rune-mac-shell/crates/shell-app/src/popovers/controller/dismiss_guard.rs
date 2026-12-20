@@ -196,7 +196,13 @@ pub(crate) fn build_popover_dismiss_target(
     if let Some(kind) = source.menubar_trigger_kind() {
         build_menubar_dismiss_target(base, kind, trigger_monitor_id)
     } else {
-        build_dock_dismiss_target(base)
+        let mut target = build_dock_dismiss_target(base);
+        // Opened from blank space: there is no trigger icon, so any click outside closes it.
+        if *source == ActivePopoverSource::DockSettings {
+            target.trigger_local_rects_dip.clear();
+            target.fallback_trigger_rects_px.clear();
+        }
+        target
     }
 }
 

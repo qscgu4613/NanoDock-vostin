@@ -218,10 +218,9 @@ impl Default for PopoverContent {
 #[inline]
 pub fn popover_corner_radius_dip(content: &PopoverContent) -> f32 {
     match content {
-        PopoverContent::Menu { .. } | PopoverContent::DownloadsStack { .. } => {
-            POPOVER_MENU_CORNER_RADIUS_DIP
-        }
-        PopoverContent::Tooltip(_) => POPOVER_TOOLTIP_CORNER_RADIUS_DIP,
+        PopoverContent::Menu { items, .. } => crate::popover::menu_corner_radius_dip(items),
+        PopoverContent::DownloadsStack { .. } => POPOVER_MENU_CORNER_RADIUS_DIP,
+        PopoverContent::Tooltip(_) => 17.0,
         PopoverContent::VolumeHud { .. } => VOLUME_HUD_CORNER_RADIUS_DIP,
         PopoverContent::WindowFan { .. } => WINDOW_FAN_CORNER_RADIUS_DIP,
         PopoverContent::ControlCenter(_)

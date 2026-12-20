@@ -57,6 +57,8 @@ struct PollerServices {
 
 struct PollerLoopState {
     corners: shell_win32::interaction::hot_corners::HotCorners,
+    /// Set by the raw mouse hub, so a click shorter than one tick is not lost.
+    press_seen: Arc<AtomicBool>,
     started_at: Instant,
     display_burst_until_ms: u64,
     last_cursor: Option<(i32, i32)>,
@@ -139,6 +141,7 @@ struct PollerTickFlags {
 fn run_autohide_poller_loop(svc: PollerServices) {
     let mut state = PollerLoopState {
         corners: Default::default(),
+        press_seen: Arc::default(),
         started_at: Instant::now(),
         display_burst_until_ms: 0,
         last_cursor: None,
@@ -153,7 +156,14 @@ fn run_autohide_poller_loop(svc: PollerServices) {
     };
 
     let rt_mouse = Arc::downgrade(&svc.runtime);
-    let _buttons = shell_compositor::subscribe_raw_mouse_buttons(Arc::new(move |_, _| {
+    let press_seen = Arc::clone(&state.press_seen);
+    let _buttons = shell_compositor::subscribe_raw_mouse_buttons(Arc::new(move |flags, _| {
+        use shell_compositor::raw_mouse_hub::{
+            RI_MOUSE_LEFT_BUTTON_DOWN_FLAG, RI_MOUSE_RIGHT_BUTTON_DOWN_FLAG,
+        };
+        if flags & (RI_MOUSE_LEFT_BUTTON_DOWN_FLAG | RI_MOUSE_RIGHT_BUTTON_DOWN_FLAG) != 0 {
+            press_seen.store(true, Ordering::Release);
+        }
         if let Some(rt) = rt_mouse.upgrade() {
             rt.notify_autohide_poller();
         }
@@ -346,6 +356,7 @@ fn tick_dock_and_overlay_surfaces(
             immersive_hidden,
             cursor_opt: frame.cursor_opt,
             mouse_button_down: frame.mouse_button_down,
+            mouse_pressed: state.press_seen.swap(false, Ordering::AcqRel) || frame.mouse_button_down,
             layout: &frame.layout,
             runtime: &svc.runtime,
             menubar_compositor: &svc.menubar_compositor,

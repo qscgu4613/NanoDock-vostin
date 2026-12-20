@@ -57,7 +57,7 @@ use crate::{Result, ShellWin32Error, utf16_slice_to_string};
 pub use snapshot::{
     WindowBgraSnapshot, bgra_to_rgba_bytes, capture_window_bgra,
     capture_window_bgra_with_max_width, capture_window_rgba_thumbnail,
-    downscale_bgra_to_rgba_thumbnail, rgba_to_bgra_opaque,
+    downscale_bgra_to_rgba_thumbnail, rgba_to_bgra_opaque, screen_rect_mean_luma,
 };
 #[cfg(test)]
 use snapshot::{

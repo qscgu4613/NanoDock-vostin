@@ -567,6 +567,8 @@ fn apply_nc_widgets_scene(
     state.set_locale(locale);
     state.set_shadow_margin_dip(0.0);
     let nc = NotificationCenterState {
+        clock: Default::default(),
+        weather: None,
         glass_tinted: false,
         frosted_cards: false,
         widget_card_style: shell_widget_ir::WidgetCardStyle::LiquidGlass,

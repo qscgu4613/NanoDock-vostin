@@ -30,6 +30,7 @@ pub mod photo_loader;
 pub mod process_monitor;
 pub mod raii;
 pub mod removable_devices;
+pub mod taskbar_menu;
 pub mod taskmgr_takeover;
 pub mod tray;
 pub mod tray_popup_detector;
@@ -189,7 +190,7 @@ pub use genie_hook::{
     emergency_uninstall_win_e_hook, is_ctrl_shift_esc_chord, is_live_window,
     query_resting_normal_rect_px,
     query_window_normal_rect_px, query_window_restore_rect, restore_system_minimize_animation,
-    rgba_to_bgra_opaque, suppress_system_minimize_animation,
+    rgba_to_bgra_opaque, screen_rect_mean_luma, suppress_system_minimize_animation,
 };
 pub use icon_cache::{
     AsyncDockIconLoader, ByteBoundedLruCache, DEFAULT_THUMBNAIL_LRU_MAX_BYTES, DiskIconCache,

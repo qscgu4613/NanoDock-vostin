@@ -15,6 +15,7 @@ pub mod charts;
 pub mod colors;
 pub mod dock;
 pub mod files;
+pub mod glass;
 pub mod home_indicator;
 pub mod i18n;
 pub mod settings_window;

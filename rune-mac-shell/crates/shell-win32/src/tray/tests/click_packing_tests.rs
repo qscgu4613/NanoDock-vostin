@@ -320,3 +320,24 @@ fn pack_tray_click_messages_with_anchor_uses_menubar_bottom_for_contextmenu_and_
     assert!(left_msgs.iter().all(|m| m.wparam == anchor_wp));
     assert_eq!(left_msgs[2].lparam as u32 & 0xFFFF, NIN_SELECT);
 }
+
+#[test]
+fn unknown_version_assumes_v4_only_where_both_layouts_share_the_lparam() {
+    let mut icon = sample_entry(0, 0x0b86);
+    icon.uid = 0;
+    icon.guid = Some("d36b22a6-995e-4340-8339-3de08c6840df".to_string());
+    assert!(should_assume_v4_layout(&icon));
+
+    // The same click in both layouts: only v4 adds the position, in wParam.
+    let legacy = pack_tray_params(&icon, WM_RBUTTONUP, (2294, 383));
+    let mut v4 = icon.clone();
+    v4.version = NOTIFYICON_VERSION_4;
+    let placed = pack_tray_params(&v4, WM_RBUTTONUP, (2294, 383));
+    assert_eq!(legacy.1, placed.1);
+    assert_eq!((placed.0 & 0xFFFF, placed.0 >> 16), (2294, 383));
+
+    // A real uid, no GUID, or a known version keeps its own layout.
+    assert!(!should_assume_v4_layout(&TrayIconEntry { uid: 1051, ..icon.clone() }));
+    assert!(!should_assume_v4_layout(&TrayIconEntry { guid: None, ..icon.clone() }));
+    assert!(!should_assume_v4_layout(&TrayIconEntry { version: NOTIFYICON_VERSION_3, ..icon }));
+}

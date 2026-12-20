@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use shell_ui::popover::{PanelClock, PanelWeather};
 use shell_ui::{NotificationCenterState, NotificationItemView, RgbaImage};
 
 use crate::state::ShellRuntime;
@@ -11,6 +12,63 @@ use super::controller::PopoverController;
 /// Builds the live [`NotificationCenterState`] from shared runtime snapshots, populating
 /// per-app grouping metadata, optional attribution (`通过 Microsoft Edge`), cached `48×48` / Dock /
 /// Launcher app icons, and currently collapsed group keys.
+/// Local time for the time panel, in the zone and hour style chosen for the bar clock.
+pub(crate) fn panel_clock(prefs: &shell_win32::dock_store::Preferences) -> PanelClock {
+    let (year, month, day, weekday, hour, minute) = prefs.clock_parts();
+    PanelClock {
+        year,
+        month: month as u8,
+        day: day as u8,
+        weekday: weekday as u8,
+        time: if prefs.twelve_hour {
+            format!("{}:{minute:02}", (hour + 11) % 12 + 1)
+        } else {
+            format!("{hour:02}:{minute:02}")
+        },
+    }
+}
+
+/// Reads city, temperature and sky out of the weather widget, which owns the weather refresh.
+fn panel_weather(widgets: &[shell_ui::widget_renderer::DesktopWidgetItemView]) -> Option<PanelWeather> {
+    use shell_ui::glass;
+    use shell_widget_ir::{KeyedWidgetNode, SfSymbol, WidgetNode};
+
+    #[derive(Default)]
+    struct Found {
+        city: Option<String>,
+        degrees: Option<i32>,
+        sky: Option<SfSymbol>,
+    }
+    fn walk(node: &KeyedWidgetNode, found: &mut Found) {
+        match &node.node {
+            WidgetNode::Column { children, .. }
+            | WidgetNode::Row { children, .. }
+            | WidgetNode::ZStack { children } => children.iter().for_each(|c| walk(c, found)),
+            WidgetNode::CardSection { child, .. } => walk(child, found),
+            WidgetNode::Text { value, .. } => match node.key.as_str() {
+                "c" | "city" => found.city = Some(value.clone()),
+                "tp" | "temp" => found.degrees = value.trim_end_matches('°').parse().ok(),
+                _ => {}
+            },
+            WidgetNode::Icon { symbol, .. } if node.key == "ico" => found.sky = Some(*symbol),
+            _ => {}
+        }
+    }
+    let tree = widgets.iter().find(|w| w.widget_id == "weather_air")?.tree.as_ref()?;
+    let mut found = Found::default();
+    walk(&tree.root, &mut found);
+    let icon = match found.sky {
+        Some(SfSymbol::SunMax) => &glass::SUN,
+        Some(SfSymbol::Moon) => &glass::MOON,
+        Some(SfSymbol::CloudSun) => &glass::CLOUD_SUN,
+        Some(SfSymbol::CloudRain) => &glass::RAIN,
+        Some(SfSymbol::CloudBolt) => &glass::THUNDER,
+        Some(SfSymbol::Snow) => &glass::SNOW,
+        _ => &glass::CLOUD,
+    };
+    Some(PanelWeather { city: found.city?, degrees: found.degrees?, icon })
+}
+
 pub fn build_notification_center_state(runtime: &ShellRuntime) -> NotificationCenterState {
     let locale = runtime.locale();
     let mut ws = runtime.widget_summary_snapshot();
@@ -74,7 +132,10 @@ pub fn build_notification_center_state(runtime: &ShellRuntime) -> NotificationCe
             }
         })
         .collect();
+    let weather = panel_weather(&ws.accessory_items);
     NotificationCenterState {
+        clock: panel_clock(&prefs),
+        weather,
         glass_tinted,
         frosted_cards,
         widget_card_style: ws.nc_card_style,

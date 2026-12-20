@@ -2,13 +2,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use shell_ui::{MENUBAR_HEIGHT_DIP, MENUBAR_TRAY_ITEM_W_DIP};
+use shell_ui::tokens::BAR_WINDOW_HEIGHT_DIP;
 
 use crate::state::ShellRuntime;
 
 use super::super::controller::{
     MENUBAR_NETWORK_TOOLTIP_ID, PopoverController, PopoverMonitorContext,
 };
+
+/// Half the width of a cell in the tray card, with a little tolerance.
+const TRAY_CELL_HALF_WIDTH_DIP: f32 = 29.0;
 
 /// Returns `true` if `cursor_px` lies within the MenuBar tray icon hit-box centered at
 /// `anchor_x_dip` (plus `1.0 DIP` tolerance).
@@ -25,8 +28,8 @@ pub(crate) fn cursor_within_tray_icon(
     };
     let local_x = (cursor_px.0 - menubar_pos_px.0) as f32 / eff_scale;
     let local_y = (cursor_px.1 - menubar_pos_px.1) as f32 / eff_scale;
-    (local_x - anchor_x_dip).abs() <= MENUBAR_TRAY_ITEM_W_DIP * 0.5 + 1.0
-        && (0.0..=MENUBAR_HEIGHT_DIP).contains(&local_y)
+    (local_x - anchor_x_dip).abs() <= TRAY_CELL_HALF_WIDTH_DIP
+        && (0.0..=BAR_WINDOW_HEIGHT_DIP).contains(&local_y)
 }
 
 /// Shows a lightweight floating tooltip bubble below a MenuBar system tray icon when no menu

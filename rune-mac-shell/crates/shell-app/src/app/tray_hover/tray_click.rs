@@ -15,7 +15,9 @@ use shell_win32::{
 use crate::popovers::{PopoverController, PopoverMonitorContext, hard_hide_tray_tooltip_bubble};
 use crate::state::ShellRuntime;
 
-use super::popup_geometry::{lookup_stored_tray_icon_rect_px, menubar_rect_from_layout};
+use super::popup_geometry::{
+    lookup_stored_tray_icon_rect_px, menubar_rect_for_icon, menubar_rect_from_layout,
+};
 use super::session::{ActiveTrayHoverContext, TrayHoverSessionState};
 
 pub(super) fn build_tray_click_callback(
@@ -82,6 +84,8 @@ fn handle_tray_click_event(
     let menubar_rect_px = menubar_rect_from_layout(layout);
     let stored_rect =
         lookup_stored_tray_icon_rect_px(tray_id, is_primary, local_tray_rects, runtime);
+    let menubar_rect_px =
+        stored_rect.map_or(menubar_rect_px, |r| menubar_rect_for_icon(menubar_rect_px, r));
     if let Some(r) = stored_rect {
         // Keep Shell_NotifyIconGetRect mirrored to the exact clicked monitor's MenuBar rect.
         runtime.update_tray_screen_rect(Some(tray_id), r);

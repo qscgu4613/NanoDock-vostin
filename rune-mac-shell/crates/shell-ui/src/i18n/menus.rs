@@ -1,6 +1,6 @@
 use shell_widget_ir::{WidgetAppearancePolicy, WidgetRenderMode, WidgetSize};
 
-use crate::popover::PopoverMenuItem;
+use crate::popover::{MenuTile, PopoverMenuItem};
 
 use super::UiLocale;
 
@@ -12,64 +12,55 @@ pub fn build_apple_menu_items_with_search_hotkey(
     search_hotkey: &str,
 ) -> Vec<PopoverMenuItem> {
     let s = locale.strings();
-    let system_tools = vec![
-        PopoverMenuItem::action("apple:installed_apps", s.menu_installed_apps),
-        PopoverMenuItem::action("apple:power_options", s.menu_power_options),
-        PopoverMenuItem::action("apple:system_about", s.menu_system_about),
-        PopoverMenuItem::action("apple:network_connections", s.menu_network_connections)
-            .alt("apple:network_adapters", s.menu_network_adapters),
-        PopoverMenuItem::Separator,
-        PopoverMenuItem::action("apple:device_manager", s.menu_device_manager),
-        PopoverMenuItem::action("apple:disk_management", s.menu_disk_management),
-        PopoverMenuItem::action("apple:event_viewer", s.menu_event_viewer),
-        PopoverMenuItem::action("apple:computer_management", s.menu_computer_management),
-    ];
-    let power_submenu = vec![
-        PopoverMenuItem::action("apple:sleep", s.menu_sleep)
-            .alt("apple:sleep_direct", s.menu_sleep_direct),
-        PopoverMenuItem::action("apple:restart", s.menu_restart)
-            .alt("apple:restart_direct", s.menu_restart),
-        PopoverMenuItem::action("apple:shutdown", s.menu_shutdown)
-            .alt("apple:shutdown_direct", s.menu_shutdown),
-        PopoverMenuItem::Separator,
-        PopoverMenuItem::action("apple:sign_out", s.menu_sign_out)
-            .alt("apple:sign_out_direct", s.menu_sign_out),
-    ];
+    let short = |zh: &'static str, tw: &'static str, en: &'static str| match locale {
+        UiLocale::ZhCn => zh,
+        UiLocale::ZhTw | UiLocale::ZhHk => tw,
+        UiLocale::EnUs => en,
+    };
     let mut search_item = PopoverMenuItem::action("apple:search", s.menu_search)
         .alt("apple:win_search", s.menu_windows_search);
     if !search_hotkey.trim().is_empty() {
         search_item = search_item.shortcut(search_hotkey);
     }
-    vec![
-        PopoverMenuItem::action("apple:about", s.menu_about_pc)
+    // The leading empty tile row gives the submenu the same large style as its parent.
+    let tools = vec![
+        PopoverMenuItem::Tiles(Vec::new()),
+        PopoverMenuItem::action("shell:preferences", super::settings::Label::Preferences.text(locale)),
+        PopoverMenuItem::action("apple:autohide", s.menu_dock_autohide).checked(dock_auto_hide),
+        search_item,
+        PopoverMenuItem::action("apple:desktop", s.menu_show_desktop),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("apple:terminal_admin", s.menu_terminal_admin),
+        PopoverMenuItem::action("apple:installed_apps", s.menu_installed_apps),
+        PopoverMenuItem::action("apple:network_connections", s.menu_network_connections)
+            .alt("apple:network_adapters", s.menu_network_adapters),
+        PopoverMenuItem::action("apple:device_manager", s.menu_device_manager),
+        PopoverMenuItem::action("apple:system_about", s.menu_system_about)
             .alt("apple:system_info", s.menu_system_info),
         PopoverMenuItem::Separator,
-        PopoverMenuItem::action("shell:preferences", super::settings::Label::Preferences.text(locale)).shortcut("Ctrl+,"),
-        PopoverMenuItem::action("apple:settings", s.menu_system_settings).shortcut("Win+I"),
-        PopoverMenuItem::action("apple:taskmgr", s.menu_task_manager)
-            .shortcut("Ctrl+Shift+Esc"),
-        PopoverMenuItem::action("apple:explorer", s.menu_file_explorer).shortcut("Win+E"),
+        PopoverMenuItem::action("apple:sleep", s.menu_sleep)
+            .alt("apple:sleep_direct", s.menu_sleep_direct),
+        PopoverMenuItem::action("apple:sign_out", s.menu_sign_out)
+            .alt("apple:sign_out_direct", s.menu_sign_out),
+        PopoverMenuItem::action("apple:quit", s.menu_quit_shell),
+    ];
+    vec![
+        PopoverMenuItem::Tiles(vec![
+            MenuTile::new("apple:lock", short("锁定", "鎖定", "Lock")),
+            MenuTile::new("apple:restart", short("重启", "重新啟動", "Restart")),
+            MenuTile::new("apple:shutdown", short("关机", "關機", "Shut Down")),
+        ]),
+        PopoverMenuItem::action("apple:taskmgr", s.menu_task_manager),
+        PopoverMenuItem::action("apple:explorer", s.menu_file_explorer),
         PopoverMenuItem::action("apple:terminal", s.menu_terminal),
-        PopoverMenuItem::action("apple:terminal_admin", s.menu_terminal_admin),
-        PopoverMenuItem::submenu("apple:sub:system_tools", s.menu_system_tools, system_tools),
+        PopoverMenuItem::action("apple:settings", s.menu_system_settings),
+        PopoverMenuItem::action("apple:run", s.menu_run),
         PopoverMenuItem::Separator,
-        search_item,
-        PopoverMenuItem::action("apple:run", s.menu_run).shortcut("Win+R"),
-        PopoverMenuItem::action("apple:desktop", s.menu_show_desktop).shortcut("Win+D"),
-        PopoverMenuItem::Separator,
-        PopoverMenuItem::action("apple:autohide", s.menu_dock_autohide).checked(dock_auto_hide),
-        PopoverMenuItem::Separator,
-        PopoverMenuItem::action("apple:lock", s.menu_lock_screen)
-            .shortcut("Win+L")
-            .alt("apple:lock_direct", s.menu_lock_screen_direct),
         PopoverMenuItem::submenu(
-            "apple:sub:power",
-            s.menu_power_or_sign_out,
-            power_submenu,
+            "apple:sub:system_tools",
+            short("全部工具", "所有工具", "All Tools"),
+            tools,
         ),
-        PopoverMenuItem::Separator,
-        PopoverMenuItem::action("apple:quit", s.menu_quit_shell)
-            .shortcut("Ctrl+Alt+Shift+Q"),
     ]
 }
 
@@ -88,11 +79,17 @@ pub fn build_window_menu_items(
     topmost: bool,
 ) -> Vec<PopoverMenuItem> {
     let s = locale.strings();
+    let short = |zh: &'static str, tw: &'static str, en: &'static str| match locale {
+        UiLocale::ZhCn => zh,
+        UiLocale::ZhTw | UiLocale::ZhHk => tw,
+        UiLocale::EnUs => en,
+    };
     vec![
-        PopoverMenuItem::action("win:tile_left", s.menu_tile_left).enabled(has_target),
-        PopoverMenuItem::action("win:tile_right", s.menu_tile_right).enabled(has_target),
-        PopoverMenuItem::action("win:center_75", s.menu_center_75).enabled(has_target),
-        PopoverMenuItem::Separator,
+        PopoverMenuItem::Tiles(vec![
+            MenuTile::new("win:tile_left", short("左半屏", "左半邊", "Left")).enabled(has_target),
+            MenuTile::new("win:center_75", short("居中", "置中", "Center")).enabled(has_target),
+            MenuTile::new("win:tile_right", short("右半屏", "右半邊", "Right")).enabled(has_target),
+        ]),
         PopoverMenuItem::action("win:maximize", s.menu_maximize).enabled(has_target),
         PopoverMenuItem::action("win:minimize", s.menu_minimize)
             .enabled(has_target)
@@ -102,7 +99,6 @@ pub fn build_window_menu_items(
             .enabled(has_target),
         PopoverMenuItem::Separator,
         PopoverMenuItem::action("win:close", s.menu_close_window)
-            .shortcut("Alt+F4")
             .enabled(has_target)
             .alt("win:close_all", s.menu_close_all_windows),
         PopoverMenuItem::action("win:force_quit", s.menu_force_quit_process)
@@ -119,13 +115,20 @@ pub fn build_workspace_menu_items(
     desktop_icons_visible: bool,
 ) -> Vec<PopoverMenuItem> {
     let s = locale.strings();
+    let _ = hotkey_label;
+    let short = |zh: &'static str, tw: &'static str, en: &'static str| match locale {
+        UiLocale::ZhCn => zh,
+        UiLocale::ZhTw | UiLocale::ZhHk => tw,
+        UiLocale::EnUs => en,
+    };
     vec![
-        PopoverMenuItem::action("ws:spotlight", s.menu_spotlight_search).shortcut(hotkey_label),
-        PopoverMenuItem::Separator,
-        PopoverMenuItem::action("ws:autohide", s.menu_dock_autohide).checked(dock_auto_hide),
-        PopoverMenuItem::action("ws:desktop_icons", s.menu_show_desktop_icons)
-            .checked(desktop_icons_visible),
-        PopoverMenuItem::Separator,
+        PopoverMenuItem::Tiles(vec![
+            MenuTile::new("ws:spotlight", short("搜索", "搜尋", "Search")),
+            MenuTile::new("ws:desktop_icons", short("桌面图标", "桌面圖示", "Icons"))
+                .active(desktop_icons_visible),
+            MenuTile::new("ws:autohide", short("自动隐藏", "自動隱藏", "Auto-Hide"))
+                .active(dock_auto_hide),
+        ]),
         PopoverMenuItem::action("ws:taskmgr", s.menu_task_manager),
         PopoverMenuItem::action("ws:settings", s.menu_system_settings),
     ]

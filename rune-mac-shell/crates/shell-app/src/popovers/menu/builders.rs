@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use shell_ui::{
     DownloadsStackItem, PopoverContent, PopoverMenuItem, UiLocale,
-    build_apple_menu_items_with_search_hotkey, build_apps_launcher_dock_menu,
+    build_apple_menu_items_with_search_hotkey,
     build_downloads_stack_menu, build_trash_menu,
     build_window_menu_items, build_workspace_menu_items,
 };
@@ -16,38 +16,13 @@ use shell_win32::{
 
 use crate::state::ShellRuntime;
 
-fn build_language_submenu(prefix: &str, locale: UiLocale) -> PopoverMenuItem {
-    let items = UiLocale::ALL
-        .iter()
-        .map(|&item| {
-            PopoverMenuItem::action(
-                format!("{prefix}:lang:{}", item.menu_action_suffix()),
-                item.native_name(),
-            )
-            .checked(locale == item)
-        })
-        .collect();
-    PopoverMenuItem::submenu(
-        format!("{prefix}:sub:lang"),
-        locale.strings().menu_language,
-        items,
-    )
-}
-
 pub(crate) fn build_apple_popover_content(
     locale: UiLocale,
     search_hotkey: &str,
     runtime: &ShellRuntime,
 ) -> PopoverContent {
     let auto_hide = runtime.dock_auto_hide_enabled.load(Ordering::Acquire);
-    let mut items = build_apple_menu_items_with_search_hotkey(locale, auto_hide, search_hotkey);
-    // Insert language submenu right alongside shell preferences.
-    let insert_pos = items
-        .iter()
-        .position(|it| matches!(it, PopoverMenuItem::Action { id, .. } if id == "apple:autohide"))
-        .map(|idx| idx + 1)
-        .unwrap_or(items.len());
-    items.insert(insert_pos, build_language_submenu("apple", locale));
+    let items = build_apple_menu_items_with_search_hotkey(locale, auto_hide, search_hotkey);
     PopoverContent::Menu { title: None, items }
 }
 
@@ -69,13 +44,7 @@ pub(crate) fn build_workspace_popover_content(
 ) -> PopoverContent {
     let auto_hide = runtime.dock_auto_hide_enabled.load(Ordering::Acquire);
     let desktop_vis = runtime.desktop_icons_visible.load(Ordering::Acquire);
-    let mut items = build_workspace_menu_items(locale, hotkey_label, auto_hide, desktop_vis);
-    let insert_pos = items
-        .iter()
-        .position(|it| matches!(it, PopoverMenuItem::Action { id, .. } if id == "ws:desktop_icons"))
-        .map(|idx| idx + 1)
-        .unwrap_or(items.len());
-    items.insert(insert_pos, build_language_submenu("ws", locale));
+    let items = build_workspace_menu_items(locale, hotkey_label, auto_hide, desktop_vis);
     PopoverContent::Menu { title: None, items }
 }
 
@@ -329,29 +298,51 @@ pub(crate) fn build_downloads_stack_menu_content(locale: UiLocale) -> PopoverCon
     }
 }
 
+/// The launcher icon stands in for the Windows Start button: same entries and order as its
+/// right-click menu.
 pub(crate) fn build_apps_launcher_menu_content(locale: UiLocale) -> PopoverContent {
-    let (title, items) = build_apps_launcher_dock_menu(locale);
-    PopoverContent::Menu {
-        title: Some(title),
-        items,
-    }
+    let s = locale.strings();
+    let power = vec![
+        PopoverMenuItem::action("apple:sign_out", s.menu_sign_out),
+        PopoverMenuItem::action("apple:sleep", s.menu_sleep),
+        PopoverMenuItem::action("apple:shutdown", s.menu_shutdown),
+        PopoverMenuItem::action("apple:restart", s.menu_restart),
+    ];
+    let items = vec![
+        PopoverMenuItem::action("apple:installed_apps", s.menu_installed_apps),
+        PopoverMenuItem::action("apple:power_options", s.menu_power_options),
+        PopoverMenuItem::action("apple:event_viewer", s.menu_event_viewer),
+        PopoverMenuItem::action("apple:system_about", s.menu_system_about),
+        PopoverMenuItem::action("apple:device_manager", s.menu_device_manager),
+        PopoverMenuItem::action("apple:network_connections", s.menu_network_connections),
+        PopoverMenuItem::action("apple:disk_management", s.menu_disk_management),
+        PopoverMenuItem::action("apple:computer_management", s.menu_computer_management),
+        PopoverMenuItem::action("apple:terminal", s.menu_terminal),
+        PopoverMenuItem::action("apple:terminal_admin", s.menu_terminal_admin),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::action("apple:taskmgr", s.menu_task_manager),
+        PopoverMenuItem::action("apple:settings", s.menu_system_settings),
+        PopoverMenuItem::action("apple:explorer", s.menu_file_explorer),
+        PopoverMenuItem::action("apple:win_search", s.menu_windows_search),
+        PopoverMenuItem::action("apple:run", s.menu_run),
+        PopoverMenuItem::Separator,
+        PopoverMenuItem::submenu("apple:sub:power", s.menu_power_or_sign_out, power),
+        PopoverMenuItem::action("apple:desktop", s.menu_show_desktop),
+    ];
+    PopoverContent::Menu { title: None, items }
 }
 
-pub(crate) fn build_dock_settings_menu_content(
-    locale: UiLocale,
-    runtime: &ShellRuntime,
-) -> PopoverContent {
-    use shell_ui::i18n::dock_menu::{DockMenuState, build_dock_menu};
-    let saved = runtime.settings_store.lock().unwrap_or_else(|e| e.into_inner())
-        .settings().preferences.dock_menu.clone();
-    let state = DockMenuState {
-        auto_hide: runtime.dock_auto_hide_enabled.load(Ordering::Acquire),
-        downloads: runtime.downloads_stack_enabled(),
-        launcher: runtime.show_apps_launcher_enabled(),
-        follow_display: runtime.separate_spaces_enabled(),
-        icon_tiles: runtime.icon_tiles_enabled(),
+/// Blank Dock space and the bottom edge: the native taskbar's right-click menu.
+pub(crate) fn build_dock_settings_menu_content(locale: UiLocale) -> PopoverContent {
+    let settings = match locale {
+        UiLocale::ZhCn => "任务栏设置",
+        UiLocale::ZhTw | UiLocale::ZhHk => "工作列設定",
+        UiLocale::EnUs => "Taskbar settings",
     };
-    let items = build_dock_menu(locale, &saved, state);
+    let items = vec![
+        PopoverMenuItem::action("apple:taskmgr", locale.strings().menu_task_manager),
+        PopoverMenuItem::action("shell:dock_preferences", settings),
+    ];
     PopoverContent::Menu { title: None, items }
 }
 

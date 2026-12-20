@@ -19,7 +19,7 @@ use crate::app::tray_hover::{TrayHoverSessionState, build_live_menubar_callbacks
 use crate::apps_launcher::build_apps_launcher_callbacks;
 use crate::popovers::{
     PopoverMonitorContext, build_popover_callbacks, handle_window_fan_select_action,
-    open_dock_app_context_menu, open_dock_settings_menu, open_downloads_stack_context_menu,
+    open_dock_app_context_menu, open_downloads_stack_context_menu,
     open_downloads_stack_popover, open_recycle_bin_context_menu,
 };
 use crate::shot_window::NanoShotController;
@@ -450,13 +450,31 @@ fn register_dock_slots_and_apply_callbacks(
     drag_downloads: DockDragAndDownloadsCallbacks,
 ) {
     let runtime = &surface.runtime;
+    let rt_strip = Arc::clone(runtime);
+    let pop_strip = Arc::clone(&hosts.popover_controller);
+    shell_win32::taskbar_menu::set_taskbar_strip_right_click(Arc::new(move |x, y| {
+        let (left, top) = rt_strip.dock_window_pos_px();
+        let scale = (rt_strip.current_dock_layout().scale as f32).max(0.5);
+        let (x_dip, y_dip) = ((x - left) as f32 / scale, (y - top) as f32 / scale);
+        if rt_strip.dock_hit_contains_screen_point(x, y) {
+            rt_strip.dock_handle.update(move |state, _| {
+                crate::app::dock_compositor::dispatch_dock_secondary_click(state, x_dip, y_dip);
+            });
+            return;
+        }
+        let (rt_ui, pop_ui) = (Arc::clone(&rt_strip), Arc::clone(&pop_strip));
+        rt_strip.menubar_handle.update_if(move |_, _| {
+            crate::popovers::open_dock_settings_menu(x_dip, &rt_ui, &pop_ui);
+            false
+        });
+    }));
     let rt_blank_rclick = Arc::clone(runtime);
     let pop_blank_rclick = Arc::clone(&hosts.popover_controller);
     *DOCK_BLANK_RCLICK_SLOT
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(move |anchor_x_dip: f32| {
-        open_dock_settings_menu(anchor_x_dip, &rt_blank_rclick, &pop_blank_rclick);
+        crate::popovers::open_dock_settings_menu(anchor_x_dip, &rt_blank_rclick, &pop_blank_rclick);
     }));
 
     if !is_headless {
@@ -567,7 +585,6 @@ fn wire_primary_menubar_callbacks(
         Arc::clone(&hosts.spotlight_controller),
         Arc::clone(&surface.volume_hud_controller),
     );
-    let init_tray_expanded = !is_headless && surface.runtime.tray_is_expanded();
     let init_tray_explicit = !is_headless;
     let enable_headless_direct = is_headless && is_virtual_desktop;
     surface.menubar_handle.update(move |state, _| {
@@ -575,7 +592,7 @@ fn wire_primary_menubar_callbacks(
         state.headless_direct_triggers = enable_headless_direct;
         if init_tray_explicit {
             state.tray_zones_explicit = true;
-            state.tray_expanded = init_tray_expanded;
+            state.tray_expanded = false;
         }
     });
 }

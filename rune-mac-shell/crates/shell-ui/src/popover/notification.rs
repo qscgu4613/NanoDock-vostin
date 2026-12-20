@@ -73,6 +73,8 @@ pub struct NotificationCenterState {
     pub accessory_widgets: Vec<crate::widget_renderer::DesktopWidgetItemView>,
     pub aod_mode: bool,
     pub locale: UiLocale,
+    pub clock: super::panels_status::PanelClock,
+    pub weather: Option<super::panels_status::PanelWeather>,
 }
 
 /// Aggregated application group derived deterministically from [`NotificationCenterState::items`].

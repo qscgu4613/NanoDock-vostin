@@ -58,6 +58,8 @@ pub use hover::{
     resolve_tray_hover_owner_context,
 };
 #[cfg(test)]
+pub(in crate::tray) use forward::should_assume_v4_layout;
+#[cfg(test)]
 pub(in crate::tray) use hover::should_throttle_tray_hover;
 
 pub use wake::send_tray_wake_click;

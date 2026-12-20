@@ -47,6 +47,27 @@ fn compute_submenu_side_for_content(
     }
 }
 
+/// Brightness of the screen inside `card`, or `None` when nothing can be captured.
+fn screen_luma(runtime: &ShellRuntime, card: RectPx) -> Option<f32> {
+    if runtime.is_headless {
+        return None;
+    }
+    shell_win32::screen_rect_mean_luma(card.left, card.top, card.right, card.bottom)
+}
+
+/// Clear glass takes on the color of what lies behind it, so with the automatic theme the text of a
+/// Dock menu follows the actual backdrop: dark lettering would vanish over a dark desktop.
+fn follows_backdrop_luma(runtime: &ShellRuntime) -> bool {
+    runtime
+        .settings_store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings()
+        .preferences
+        .theme
+        == 0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_popover_state_content(
     state: Option<&mut shell_ui::PopoverState>,
@@ -56,13 +77,15 @@ fn push_popover_state_content(
     shadow_margin: f32,
     submenu_side: MenuSubmenuSide,
     active_alt: bool,
+    over_dark: bool,
+    backdrop_luma: f32,
 ) {
     let active_locale = runtime.locale();
     let active_rm = runtime.effective_reduce_motion();
     let active_rt = runtime.effective_reduce_transparency();
     let active_cfg = runtime.current_motion_config();
     let is_headless = runtime.is_headless;
-    let active_dark = runtime.effective_dark_theme();
+    let active_dark = runtime.effective_dark_theme() || over_dark;
     let (frosted, glass_tinted, blur_percent) = {
         let store = runtime
             .settings_store
@@ -80,6 +103,7 @@ fn push_popover_state_content(
         if !is_headless {
             state.dark = active_dark;
         }
+        state.backdrop_luma = backdrop_luma;
         state.frosted = frosted;
         state.glass_tinted = glass_tinted;
         state.blur_percent = blur_percent;
@@ -104,6 +128,24 @@ fn push_popover_state_content(
     }
 }
 
+/// Bottom edge of a tray icon inside the open tray card, relative to the top of its monitor.
+fn tray_icon_bottom_dip(
+    runtime: &ShellRuntime,
+    tray_id: &str,
+    monitor_ctx: Option<PopoverMonitorContext>,
+) -> Option<f32> {
+    let rect = runtime
+        .tray_screen_rects
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .items
+        .get(tray_id)
+        .copied()?;
+    let layout = monitor_ctx.map_or_else(|| runtime.current_layout(), |ctx| ctx.dock_layout);
+    let bottom = (rect.bottom - layout.menubar_pos_px.1) as f32 / (layout.scale as f32).max(0.5);
+    (bottom > MENUBAR_HEIGHT_DIP && bottom < shell_ui::tokens::BAR_WINDOW_HEIGHT_DIP).then_some(bottom)
+}
+
 fn sync_menubar_active_trigger(
     runtime: &ShellRuntime,
     monitor_ctx: Option<PopoverMonitorContext>,
@@ -120,11 +162,12 @@ fn sync_menubar_active_trigger(
         } else {
             None
         };
+        let collapsed = menubar_trigger.is_some() && state.collapse_tray_card();
         if state.active_trigger != desired {
             state.active_trigger = desired;
             true
         } else {
-            false
+            collapsed
         }
     });
 }
@@ -317,7 +360,8 @@ impl PopoverController {
         let (tip_w, _) = compute_popover_size_dip(&content);
         let anchor = PopoverAnchor::BelowMenuBar {
             anchor_x_dip: (anchor_x_dip - tip_w * 0.5).max(6.0),
-            menubar_height_dip: MENUBAR_HEIGHT_DIP,
+            menubar_height_dip: tray_icon_bottom_dip(runtime, &tray_id, monitor_ctx)
+                .unwrap_or(MENUBAR_HEIGHT_DIP),
         };
         if self.hwnd != 0 {
             let expected_tip_gen = self.tooltip_generation;
@@ -502,6 +546,12 @@ impl PopoverController {
         let submenu_side =
             compute_submenu_side_for_content(&content, pre_monitor, parent_card_rect_px, pre_scale);
         let cached_content = content.clone();
+        // A popover that is already open covers the area, so its replacement keeps the old value.
+        if self.active_source.as_ref().is_none_or(ActivePopoverSource::is_tooltip) {
+            self.backdrop_luma = screen_luma(runtime, parent_card_rect_px).unwrap_or(0.3);
+        }
+        let over_dark =
+            is_dock_popover && self.backdrop_luma < 0.45 && follows_backdrop_luma(runtime);
         push_popover_state_content(
             state,
             runtime,
@@ -510,6 +560,8 @@ impl PopoverController {
             shadow_margin,
             submenu_side,
             active_alt,
+            over_dark,
+            self.backdrop_luma,
         );
         sync_menubar_active_trigger(runtime, monitor_ctx, menubar_trigger);
 
@@ -808,6 +860,9 @@ impl PopoverController {
         let (outer, inner) = expand_card_rect_with_shadow_margin_px(card, margin, scale);
         let offset = (inner.left as f32 / scale, inner.top as f32 / scale);
         let mut mist_active = false;
+        if let Some(slot) = &self.lens_backdrop_tint {
+            slot.set([0.0; 4]);
+        }
         if mist {
             let monitor = self.last_monitor_ctx.map(|ctx| ctx.monitor_bounds_px())
                 .unwrap_or_else(get_primary_monitor_bounds_px);
@@ -825,13 +880,12 @@ impl PopoverController {
                 mist_active = true;
             }
         }
-        let lens_tint = resolve_mist_lens_backdrop_tint(
-            mist_active,
-            self.allow_screenshots,
-            self.mist.as_ref().map(super::mist::CenterMist::tint_rgba),
-        );
-        if let Some(slot) = &self.lens_backdrop_tint {
-            slot.set(lens_tint);
+        // The modules draw clear glass over the blurred desktop, so no sharp copy of it is needed.
+        if mist_active {
+            if let Some(capture) = &mut self.capture {
+                capture.stop();
+            }
+            return true;
         }
         if liquid && let Some(capture) = &mut self.capture {
             // Include the transparent shadow margin so the WGC crop and Rune viewport
@@ -846,9 +900,6 @@ impl PopoverController {
                 true,
                 self.allow_screenshots,
             );
-        }
-        if mist_active {
-            return true;
         }
         if let Some(backdrop) = &mut self.backdrop
             && let Err(error) = backdrop.sync_panel_regions(&regions, offset, scale, reduce_transparency)
@@ -874,10 +925,17 @@ impl PopoverController {
             let p = &store.settings().preferences;
             (p.frosted, p.blur)
         };
+        // Top-bar menus and tooltips lie on a soft blur instead of a refracting lens.
+        let blurred = self.active_content.as_ref().is_some_and(|content| {
+            shell_ui::popover::is_large_menu(content) || matches!(content, PopoverContent::Tooltip(_))
+        });
         if let Some(bd) = self.backdrop.as_mut() {
-            let _ = bd.set_blur_sigma(
-                shell_ui::surface_material::frost_radius_for_blur(blur_percent) * 0.5,
-            );
+            let sigma = if blurred {
+                30.0
+            } else {
+                shell_ui::surface_material::frost_radius_for_blur(blur_percent) * 0.5
+            };
+            let _ = bd.set_blur_sigma(sigma);
         }
         if let Some(slot) = &self.lens_backdrop_tint {
             slot.set([0.0; 4]);
@@ -886,7 +944,7 @@ impl PopoverController {
         self.pending_mist_reveal = false;
         runtime.set_center_mist_hwnd(0);
         let want_liquid =
-            !reduce_transparency && !frosted && self.hwnd != 0 && !self.is_window_fan_open();
+            !reduce_transparency && !frosted && !blurred && self.hwnd != 0 && !self.is_window_fan_open();
         if want_liquid && let Some(capture) = &mut self.capture {
             capture.sync_with_lens(
                 self.hwnd,
@@ -960,43 +1018,5 @@ impl PopoverController {
             ],
             reduce_transparency,
         );
-    }
-}
-
-/// Computes the mist-lens signal for `OpticalCompositor` on `CenterMist`-backed panels.
-///
-/// Whenever `CenterMist` is active behind the popover window (both `allow_screenshots == true`
-/// per-window WGC capture and `allow_screenshots == false` monitor capture), signaling a non-zero
-/// `LensBackdropTint` switches untinted desktop-lens cards into the decoupled mist-lens shader
-/// path: the flat interior stays translucent so the real radially-feathered DWM `CenterMist`
-/// shines directly through (never a milky white sheet and never an opaque black slab), while the
-/// curved glass bezel refracts the sharp captured desktop via 3D Snell-Descartes optics.
-#[inline]
-pub(super) fn resolve_mist_lens_backdrop_tint(
-    mist_active: bool,
-    _allow_screenshots: bool,
-    mist_tint: Option<[f32; 4]>,
-) -> [f32; 4] {
-    if mist_active {
-        mist_tint.unwrap_or([0.0; 4])
-    } else {
-        [0.0; 4]
-    }
-}
-
-#[cfg(test)]
-mod backdrop_policy_tests {
-    use super::resolve_mist_lens_backdrop_tint;
-
-    #[test]
-    fn mist_lens_tint_activates_whenever_center_mist_is_active() {
-        let mist = [10.0 / 255.0, 11.0 / 255.0, 15.0 / 255.0, 0.76];
-        assert_eq!(resolve_mist_lens_backdrop_tint(true, true, Some(mist)), mist);
-        assert_eq!(resolve_mist_lens_backdrop_tint(true, false, Some(mist)), mist);
-        assert_eq!(
-            resolve_mist_lens_backdrop_tint(false, true, Some(mist)),
-            [0.0; 4]
-        );
-        assert_eq!(resolve_mist_lens_backdrop_tint(true, true, None), [0.0; 4]);
     }
 }

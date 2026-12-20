@@ -17,7 +17,7 @@ use crate::popovers::{
 };
 use crate::state::ShellRuntime;
 
-use super::popup_geometry::{menubar_rect_from_layout, resolve_tray_icon_rect_px};
+use super::popup_geometry::{menubar_rect_for_icon, menubar_rect_from_layout, resolve_tray_icon_rect_px};
 use super::session::{ActiveTrayHoverContext, TrayHoverSessionState};
 use super::winevent_worker::stabilize_and_arm_hover_guard;
 
@@ -88,6 +88,7 @@ fn handle_tray_hover_enter(
         local_tray_rects,
         runtime,
     );
+    let menubar_rect_px = menubar_rect_for_icon(menubar_rect_px, icon_rect_px);
     let cursor_px =
         pt_opt.unwrap_or_else(|| compute_tray_anchor_pt_phys(icon_rect_px, Some(menubar_rect_px)));
 

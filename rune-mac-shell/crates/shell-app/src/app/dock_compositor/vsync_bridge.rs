@@ -261,30 +261,52 @@ pub(crate) fn shell_dock_poll(s: &mut DockState, now: f64, tx: &mut Tx) -> bool 
     needs_rebuild || icons_updated
 }
 
-/// Thin wrapper around `shell_ui::dock_view` adding blank-area secondary-click handling for the
-/// Dock Settings menu without altering child app / Downloads Stack / Recycle Bin context menus.
+/// `shell_ui::dock_view` plus right-click handling for the whole Dock. The root takes every
+/// right-click: a press only counts when it starts and ends on the same element, and icons move
+/// under the cursor while the fisheye animates.
 pub(crate) fn shell_dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
     dock_view(s, cx).on_secondary_press(|state: &mut DockState, pt: PointerPress, _| {
-        if state.is_dragging() {
+        dispatch_dock_secondary_click(state, pt.x, pt.y);
+    })
+}
+
+/// Resolves a right-click on the Dock from its live (magnified) geometry. Like a native taskbar
+/// button, a slot owns the gaps around its icon; edge padding and dividers count as blank taskbar.
+pub(crate) fn dispatch_dock_secondary_click(state: &DockState, x: f32, y: f32) {
+    if state.is_dragging() {
+        return;
+    }
+    let slot = state.hit_test_slot_dip(x, y).filter(|_| !state.is_below_icon_row_dip(x, y));
+    let Some(slot) = slot else {
+        // The headroom above the pill is not part of the taskbar.
+        if state.axis_point(x, y).1 < state.current_resting_bounds().y {
             return;
         }
-        let rest = state.orientation.bounds(state.canvas_size().0, state.current_resting_bounds());
-        let inside_pill = pt.x >= rest.x
-            && pt.x <= rest.x + rest.width
-            && pt.y >= rest.y
-            && pt.y <= rest.y + rest.height;
-        if inside_pill && state.hit_test_slot_dip(pt.x, pt.y).is_none() {
-            let cb = DOCK_BLANK_RCLICK_SLOT
-                .get_or_init(|| Mutex::new(None))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .cloned();
-            if let Some(cb) = cb {
-                cb(state.axis_point(pt.x, pt.y).0);
-            }
+        let cb = DOCK_BLANK_RCLICK_SLOT
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned();
+        if let Some(cb) = cb {
+            cb(state.axis_point(x, y).0);
         }
-    })
+        return;
+    };
+    let anchor = state.slot_anchor_x_dip(slot);
+    if state.downloads_stack_slot_index() == Some(slot) {
+        if let Some(cb) = &state.callbacks.on_downloads_stack_click {
+            cb(true, anchor);
+        }
+    } else if slot == state.recycle_bin_slot_index() {
+        if let Some(cb) = &state.callbacks.on_recycle_bin_click {
+            cb(true, anchor);
+        }
+    } else if let Some(app_id) = state.hit_test_app_id_dip(x, y)
+        && let Some(cb) = &state.callbacks.on_secondary_click_app
+    {
+        cb(app_id, anchor);
+    }
 }
 
 /// Clip the entire glass surface at the canvas edge during retraction.

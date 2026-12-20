@@ -54,7 +54,7 @@ static CONTROL_CENTER_ICON: Icon = Icon {
 };
 
 /// Activity Monitor / Task Manager pulse glyph for the optional MenuBar monitor launcher button.
-static MONITOR_ICON: Icon = Icon {
+pub(super) static MONITOR_ICON: Icon = Icon {
     name: "menubar-monitor",
     view: 24.0,
     body: r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.4" fill="currentColor" opacity="0.16"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.65"/><path d="M6.2 13.4h2.6l1.7-4.4 2.6 6.4 1.8-3.4h2.9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>"#,

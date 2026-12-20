@@ -343,6 +343,12 @@ fn fetch_https_text(raw_url: &str) -> Result<String, String> {
     }
     let config = Config::builder()
         .timeout_global(Some(Duration::from_secs(WORKSHOP_HTTP_TIMEOUT_SECS)))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        )
         .build();
     let agent: ureq::Agent = config.into();
     let resp = agent

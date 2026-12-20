@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use shell_compositor::{PopoverAnchor, is_alt_key_down};
 use shell_ui::{
-    BATTERY_POPOVER_WIDTH_DIP, IME_ACTION_CYCLE_NEXT, IME_POPOVER_WIDTH_DIP, MENUBAR_HEIGHT_DIP,
-    MenuBarPopoverTrigger, MenuBarTriggerKind, NETWORK_POPOVER_WIDTH_DIP, PopoverContent,
+    IME_ACTION_CYCLE_NEXT, IME_POPOVER_WIDTH_DIP, MENUBAR_HEIGHT_DIP,
+    MenuBarPopoverTrigger, MenuBarTriggerKind, PopoverContent,
     menubar::{menubar_trigger_rects_dip, menubar_trigger_rects_dip_for_monitor},
 };
 use shell_win32::{
@@ -22,6 +22,8 @@ use super::super::control_center::{
     build_control_center_state, build_network_menu_state, kickoff_control_center_async_probes,
     kickoff_network_menu_async_refresh,
 };
+use shell_ui::tokens::BAR_SIDE_DIP;
+
 use super::super::controller::{ActivePopoverSource, PopoverController, PopoverMonitorContext};
 use super::super::ime::{
     build_ime_popover_state, dispatch_ime_action, kickoff_ime_popover_refresh,
@@ -48,23 +50,23 @@ fn build_menubar_trigger_payload(
             },
             runtime.application_menu(index, overflow),
         ),
-        MenuBarPopoverTrigger::AppleMenu { anchor_x_dip } => (
+        MenuBarPopoverTrigger::AppleMenu { .. } => (
             PopoverAnchor::BelowMenuBar {
-                anchor_x_dip: (anchor_x_dip - 12.0).max(6.0),
+                anchor_x_dip: BAR_SIDE_DIP,
                 menubar_height_dip: MENUBAR_HEIGHT_DIP,
             },
             build_apple_popover_content(locale, hotkey_label, runtime),
         ),
         MenuBarPopoverTrigger::WindowMenu { anchor_x_dip } => (
             PopoverAnchor::BelowMenuBar {
-                anchor_x_dip: (anchor_x_dip - 20.0).max(6.0),
+                anchor_x_dip: (anchor_x_dip - 96.0).max(BAR_SIDE_DIP),
                 menubar_height_dip: MENUBAR_HEIGHT_DIP,
             },
             build_window_popover_content(locale, runtime),
         ),
         MenuBarPopoverTrigger::WorkspaceMenu { anchor_x_dip } => (
             PopoverAnchor::BelowMenuBar {
-                anchor_x_dip: (anchor_x_dip - 24.0).max(6.0),
+                anchor_x_dip: (anchor_x_dip - 96.0).max(BAR_SIDE_DIP),
                 menubar_height_dip: MENUBAR_HEIGHT_DIP,
             },
             build_workspace_popover_content(locale, hotkey_label, runtime),
@@ -83,27 +85,27 @@ fn build_menubar_trigger_payload(
             let cc = build_control_center_state(runtime);
             (
                 PopoverAnchor::TopRight {
-                    margin_right_dip: 8.0,
+                    margin_right_dip: BAR_SIDE_DIP,
                     menubar_height_dip: MENUBAR_HEIGHT_DIP,
                 },
                 PopoverContent::ControlCenter(cc),
             )
         }
-        MenuBarPopoverTrigger::Network { anchor_x_dip } => {
+        MenuBarPopoverTrigger::Network { .. } => {
             let net_menu = build_network_menu_state(runtime);
             (
-                PopoverAnchor::BelowMenuBar {
-                    anchor_x_dip: (anchor_x_dip - NETWORK_POPOVER_WIDTH_DIP * 0.5).max(8.0),
+                PopoverAnchor::TopRight {
+                    margin_right_dip: BAR_SIDE_DIP,
                     menubar_height_dip: MENUBAR_HEIGHT_DIP,
                 },
                 PopoverContent::NetworkMenu(net_menu),
             )
         }
-        MenuBarPopoverTrigger::Battery { anchor_x_dip } => {
+        MenuBarPopoverTrigger::Battery { .. } => {
             let bat = build_battery_popover_state(runtime);
             (
-                PopoverAnchor::BelowMenuBar {
-                    anchor_x_dip: (anchor_x_dip - BATTERY_POPOVER_WIDTH_DIP * 0.5).max(8.0),
+                PopoverAnchor::TopRight {
+                    margin_right_dip: BAR_SIDE_DIP,
                     menubar_height_dip: MENUBAR_HEIGHT_DIP,
                 },
                 PopoverContent::Battery(bat),
@@ -124,7 +126,7 @@ fn build_menubar_trigger_payload(
             let nc = build_notification_center_state(runtime);
             (
                 PopoverAnchor::TopRight {
-                    margin_right_dip: 8.0,
+                    margin_right_dip: BAR_SIDE_DIP,
                     menubar_height_dip: MENUBAR_HEIGHT_DIP,
                 },
                 PopoverContent::NotificationCenter(nc),

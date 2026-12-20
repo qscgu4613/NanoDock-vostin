@@ -58,12 +58,18 @@ pub(crate) fn is_native_tray_borrowed() -> bool {
     NATIVE_TRAY_BORROWS.load(Ordering::Acquire) != 0
 }
 
+/// Marks the taskbar as borrowed without the release sweep, which would touch the live desktop.
+#[cfg(test)]
+pub(super) fn set_native_tray_borrowed_for_test(borrowed: bool) {
+    NATIVE_TRAY_BORROWS.store(usize::from(borrowed), Ordering::Release);
+}
+
 /// Suspends the taskbar keep-hidden guard for the duration of `f`.
 ///
 /// Inside the closure the caller may transiently show Explorer's `Shell_TrayWnd` (rendered fully
 /// transparent) and its overflow flyout so their XAML `NotifyIconView` elements become reachable
 /// through UIAutomation; every guard path (WinEvent hook, sweep, watchdog) skips re-hiding while
-/// the borrow is held. When the last borrower releases, the native taskbars are hidden again
+/// the borrow is held (the WinEvent hook keeps the taskbar transparent instead). When the last borrower releases, the native taskbars are hidden again
 /// synchronously (if the guard is active), so a panic inside `f` can never leave them visible.
 pub(crate) fn with_native_tray_borrow<R>(f: impl FnOnce() -> R) -> R {
     NATIVE_TRAY_BORROWS.fetch_add(1, Ordering::AcqRel);
@@ -79,6 +85,34 @@ pub(crate) fn with_native_tray_borrow<R>(f: impl FnOnce() -> R) -> R {
     }
     let _release = Release;
     f()
+}
+
+/// Records the taskbar's original style and cloaks it BEFORE a borrower changes or shows it, so a
+/// taskbar Explorer has just recreated never has the borrower's alpha-0 state saved as its
+/// original look. Returns `true` when the guard owns the window's style. No-op while inactive.
+pub(crate) fn cloak_tray_for_borrow(hwnd: HWND) -> bool {
+    let raw = hwnd.0 as isize;
+    if raw == 0 || !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
+        return false;
+    }
+    record_tracked_tray_hwnd(raw);
+    register_hidden_hwnd(raw);
+    cloak_tray_window(hwnd)
+}
+
+/// Re-asserts the alpha-0 cloak on every tracked taskbar while it is borrowed. Explorer can reset
+/// the layered attributes when it presents the taskbar itself (e.g. opening the overflow flyout
+/// for the first time after a restart), and the hiding paths are suspended during a borrow.
+pub(crate) fn keep_borrowed_trays_transparent() {
+    if !HID_SHELL_WINDOWS.load(Ordering::Acquire) || !is_native_tray_borrowed() {
+        return;
+    }
+    for slot in &TRACKED_TRAY_HWNDS {
+        let raw = slot.load(Ordering::Acquire);
+        if raw != 0 {
+            cloak_tray_window(HWND(raw as *mut c_void));
+        }
+    }
 }
 
 /// Synchronously hides every native taskbar (`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`) and the
@@ -489,7 +523,14 @@ pub(super) unsafe extern "system" fn tray_keep_hidden_win_event_proc(
 }
 
 unsafe fn tray_keep_hidden_win_event_proc_inner(event: u32, hwnd: HWND) {
-    if !HID_SHELL_WINDOWS.load(Ordering::Acquire) || is_native_tray_borrowed() {
+    if !HID_SHELL_WINDOWS.load(Ordering::Acquire) {
+        return;
+    }
+    if is_native_tray_borrowed() {
+        // The borrower needs the taskbar shown, so keep it invisible instead of hiding it.
+        if let Some(target) = resolve_root_tray_target_hwnd(hwnd, event) {
+            cloak_tray_for_borrow(target);
+        }
         return;
     }
     let mut pid: u32 = 0;

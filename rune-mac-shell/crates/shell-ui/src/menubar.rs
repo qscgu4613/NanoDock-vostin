@@ -41,11 +41,16 @@ use crate::tray_strip::{
     compute_tray_drag_preview_layout,
 };
 
+#[allow(dead_code)]
 #[path = "menubar_sections/clusters.rs"]
 mod clusters;
+#[path = "menubar_sections/pills.rs"]
+mod pills;
+pub use pills::{BarSurface, bar_surfaces, bar_surfaces_revision, clear_tray_card, tray_card_height};
 #[path = "menubar_sections/finder.rs"]
 mod finder;
 pub use finder::StatusCapsules;
+#[allow(dead_code)]
 #[path = "menubar_sections/tray.rs"]
 mod tray;
 #[path = "menubar_sections/trigger_rects.rs"]
@@ -308,135 +313,15 @@ fn build_menubar_root(
         .child(bottom_line)
 }
 
-/// Declarative Rune view for the full-width `28 DIP` interactive macOS-style MenuBar.
+/// The top bar: floating glass pills, with the tray card below them while it is open.
 pub fn menubar_view(s: &MenuBarState, cx: &mut Cx<MenuBarState>) -> El {
-    let motion_profile = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
-    let theme = resolve_menubar_cluster_theme(s, motion_profile);
-
-    // Every live tray icon is laid out (no count cap); only a physical overflow bound clamps the
-    // strip when it cannot possibly fit, so core left items (`Apple`, `Window`, `Workspace`) + right
-    // status controls never overlap. `cx.layout_size("menubar-root")` settles synchronously on the
-    // very first frame, while `on_layout` on `menubar-root` mirrors the width into
-    // `state.window_width_dip`.
-    let effective_bar_w = cx
+    let motion = ShellMotionProfile::from_config(&s.motion_config, s.reduce_motion);
+    let width = cx
         .layout_size("menubar-root")
         .map(|[w, _]| w)
         .filter(|&w| w > 0.0)
-        .unwrap_or(if s.window_width_dip > 0.0 {
-            s.window_width_dip
-        } else {
-            1440.0
-        });
-    let max_expanded_tray = MenuBarState::physical_tray_capacity_for_width(
-        effective_bar_w,
-        s.battery_percent.is_some(),
-    );
-    let tray_len = s.tray_items.len();
-    let (mut collapsible_items, mut pinned_items) = s.partitioned_tray_items(max_expanded_tray);
-    if !s.collapse_tray {
-        pinned_items.append(&mut collapsible_items);
-    }
-    let tray_progress = s.tray_expand_progress();
-    let active_drag_session: Option<&TrayDragSession> = match &s.tray_drag {
-        TrayDragPhase::Active(sess) => Some(sess),
-        TrayDragPhase::Idle | TrayDragPhase::Pending(_) => None,
-    };
-    let is_full_expand_mode =
-        s.tray_expanded || tray_progress > 0.0 || active_drag_session.is_some();
-    let peeking_items: Vec<&TrayIconViewItem> = if is_full_expand_mode {
-        Vec::new()
-    } else {
-        s.tray_auto_peek_items(&collapsible_items)
-    };
-    let peek_progress = if is_full_expand_mode || peeking_items.is_empty() {
-        0.0
-    } else {
-        s.tray_peek_progress()
-    };
-    let auto_peek_active = !is_full_expand_mode && !peeking_items.is_empty() && peek_progress > 0.0;
-    let displayed_left_items: &[&TrayIconViewItem] = if auto_peek_active {
-        &peeking_items
-    } else {
-        &collapsible_items
-    };
-    let left_zone_progress = if auto_peek_active {
-        peek_progress
-    } else {
-        tray_progress
-    };
-    let has_overflow_chevron = tray_len > 0
-        && (!collapsible_items.is_empty()
-            || s.tray_expanded
-            || tray_progress > 0.0
-            || auto_peek_active
-            || active_drag_session.is_some()
-            || s.tray_zones_explicit);
-    let drag_preview: Option<TrayDragPreviewLayout> = active_drag_session.map(|sess| {
-        compute_tray_drag_preview_layout(
-            0.0,
-            sess,
-            has_overflow_chevron,
-            tray_progress,
-            cx.env().scale,
-        )
-    });
-    let tray_geom = if let Some(ref preview) = drag_preview {
-        preview.geometry.clone()
-    } else {
-        compute_dual_zone_tray_geometry_ex(
-            0.0,
-            pinned_items.len(),
-            displayed_left_items.len(),
-            has_overflow_chevron,
-            left_zone_progress,
-            cx.env().scale,
-            false,
-            is_full_expand_mode,
-        )
-    };
-    let quick_launcher_count = s.tray_launchers.len()
-        + usize::from(s.monitor_icon)
-        + usize::from(s.spotlight_icon)
-        + usize::from(s.brightness_icon);
-    let quick_launchers_w = quick_launcher_count as f32 * 24.0;
-    let status_cluster_w = if s.battery_percent.is_some() {
-        MENUBAR_STATUS_CLUSTER_WITH_BATTERY_W_DIP
-    } else {
-        MENUBAR_STATUS_CLUSTER_W_DIP
-    } - if s.show_network { 0.0 } else { 26.0 }
-        - if s.show_controls { 0.0 } else { 28.0 }
-        - if s.show_clock { 0.0 } else { 136.0 };
-    let estimated_right_w = if tray_len == 0 {
-        0.0
-    } else {
-        tray_geom.total_w() + MENUBAR_RIGHT_GUTTER_DIP
-    } + quick_launchers_w
-        + status_cluster_w.max(0.0);
-    let spare = (effective_bar_w - estimated_right_w - MENUBAR_LEFT_CLUSTER_FULL_W_DIP).max(0.0);
-    let menu_reserve = if s.application_menus.is_empty() { 0.0 } else { 160.0 };
-    let (capsules, capsules_width) = finder::capsules(s, &theme, (spare - menu_reserve).max(0.0));
-    let left_budget = effective_bar_w - estimated_right_w - capsules_width;
-    let title_budget = (left_budget - MENUBAR_LEFT_CLUSTER_FULL_W_DIP).max(0.0);
-    // Adaptive de-escalation for very wide expanded tray strips (15–30+ icons): drop the window
-    // title first (budget above), then the App Name label, keeping `Apple` / `Window` / `Workspace` and
-    // every tray icon visible instead of truncating the strip.
-    let show_app_name = left_budget >= MENUBAR_LEFT_CLUSTER_FULL_W_DIP;
-
-    let left = build_left_cluster(s, show_app_name, title_budget, &theme);
-    let right = build_right_cluster(
-        s,
-        capsules,
-        tray_len,
-        displayed_left_items,
-        &pinned_items,
-        left_zone_progress,
-        &tray_geom,
-        active_drag_session,
-        drag_preview.as_ref(),
-        &theme,
-    );
-
-    build_menubar_root(s, motion_profile, left, right)
+        .unwrap_or(if s.window_width_dip > 0.0 { s.window_width_dip } else { 1440.0 });
+    pills::bar_view(s, motion, width)
 }
 
 /// Resolves the `(top_fill, bottom_fill, hairline_color)` backdrop colors for `menubar-root` and

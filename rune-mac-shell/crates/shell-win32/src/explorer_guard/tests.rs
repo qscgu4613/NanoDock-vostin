@@ -318,6 +318,102 @@ fn tray_keep_hidden_guard_auto_rehides_tracked_dummy_hwnd_and_releases_on_stop()
 }
 
 #[test]
+fn borrowed_taskbar_stays_shown_but_transparent_when_explorer_resets_its_opacity() {
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, GetLayeredWindowAttributes, LWA_ALPHA,
+        SetLayeredWindowAttributes, WS_EX_TOOLWINDOW, WS_POPUP,
+    };
+
+    let _gui_serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _state_guard = TEST_STATE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+
+    struct Cleanup {
+        hwnd: HWND,
+        guard: Option<TaskbarKeepHiddenGuard>,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            HID_SHELL_WINDOWS.store(false, Ordering::Release);
+            tray_guard::set_native_tray_borrowed_for_test(false);
+            if let Some(mut g) = self.guard.take() {
+                g.stop();
+            }
+            clear_tracked_tray_hwnds();
+            unregister_hidden_hwnd(self.hwnd.0 as isize);
+            restore_tray_cloak_or_orphaned(self.hwnd.0 as isize);
+            let _ = unsafe { DestroyWindow(self.hwnd) };
+        }
+    }
+
+    let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
+    let dummy = unsafe {
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("shell-win32-tray-borrow-test"),
+            WS_POPUP,
+            -32000,
+            -32000,
+            16,
+            16,
+            None,
+            None,
+            Some(hinst.into()),
+            None,
+        )
+        .expect("CreateWindowExW dummy window")
+    };
+    let mut cleanup = Cleanup {
+        hwnd: dummy,
+        guard: None,
+    };
+    let alpha = || {
+        let mut a = 255u8;
+        let _ = unsafe { GetLayeredWindowAttributes(dummy, None, Some(&mut a), None) };
+        a
+    };
+
+    clear_tracked_tray_hwnds();
+    HID_SHELL_WINDOWS.store(true, Ordering::Release);
+    tray_guard::set_native_tray_borrowed_for_test(true);
+    assert!(cloak_tray_for_borrow(dummy));
+    assert!(is_tray_hwnd_cloaked(dummy));
+    cleanup.guard = Some(
+        TaskbarKeepHiddenGuard::start_internal(false, false).expect("start dummy tray guard"),
+    );
+
+    // Explorer presents the taskbar itself and makes it opaque again.
+    unsafe {
+        SetLayeredWindowAttributes(dummy, COLORREF(0), 255, LWA_ALPHA).expect("reset opacity");
+        let _ = ShowWindow(dummy, SW_SHOW);
+    }
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while alpha() != 0 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(alpha(), 0, "a borrowed taskbar must be made transparent again");
+    assert!(
+        unsafe { IsWindowVisible(dummy) }.as_bool(),
+        "a borrowed taskbar must stay shown for the borrower"
+    );
+
+    // The borrower's own polling does the same without waiting for an event.
+    unsafe {
+        SetLayeredWindowAttributes(dummy, COLORREF(0), 255, LWA_ALPHA).expect("reset opacity");
+    }
+    keep_borrowed_trays_transparent();
+    assert_eq!(alpha(), 0);
+}
+
+#[test]
 fn explorer_exe_path_fallback_matches_only_explorer_binary() {
     use std::path::Path;
 

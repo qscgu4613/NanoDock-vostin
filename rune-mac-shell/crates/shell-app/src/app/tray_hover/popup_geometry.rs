@@ -28,6 +28,12 @@ pub(crate) fn is_cursor_inside_tray_popup_below_menubar(
         && detector.is_cursor_inside_active_popup_with_margin(cursor_px, margin_px)
 }
 
+/// Bar rectangle as a tray app should see it for one icon: icons in the open tray card extend it
+/// downwards, so that flyouts appear below the icon.
+pub(super) fn menubar_rect_for_icon(bar: ScreenRectPx, icon: ScreenRectPx) -> ScreenRectPx {
+    ScreenRectPx::new(bar.left, bar.top, bar.right, bar.bottom.max(icon.bottom))
+}
+
 #[inline]
 pub(super) fn menubar_rect_from_layout(layout: ShellWindowLayout) -> ScreenRectPx {
     ScreenRectPx::new(
@@ -103,8 +109,9 @@ pub(super) fn build_tray_rect_callback(
             let ox = layout.menubar_pos_px.0 as f32;
             let left = (ox + rect_dip[0] * scale).round() as i32;
             let right = (ox + (rect_dip[0] + rect_dip[2]) * scale).round() as i32;
-            let top = layout.menubar_pos_px.1;
-            let bottom = layout.menubar_pos_px.1 + layout.menubar_size_px.1 as i32;
+            let oy = layout.menubar_pos_px.1 as f32;
+            let top = (oy + rect_dip[1] * scale).round() as i32;
+            let bottom = (oy + (rect_dip[1] + rect_dip[3]) * scale).round() as i32;
             ScreenRectPx::new(left, top, right, bottom)
         };
         if let Some(tray_id) = id {

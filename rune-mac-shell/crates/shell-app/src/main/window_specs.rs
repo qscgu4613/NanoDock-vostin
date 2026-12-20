@@ -250,7 +250,7 @@ fn build_menubar_window_spec(
     WindowSpec::from_app("menubar", menubar_app)
         .options(shell_overlay_window_options(
             layout.menubar_pos_px,
-            use_layout_px.then_some(layout.menubar_size_px),
+            use_layout_px.then(|| layout.menubar_window_size_px()),
             true,
             true,
         ))

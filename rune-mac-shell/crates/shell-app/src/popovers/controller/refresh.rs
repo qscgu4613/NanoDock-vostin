@@ -115,7 +115,7 @@ impl PopoverController {
                 build_downloads_stack_menu_content(locale)
             }
             ActivePopoverSource::DockRecycleBin => build_recycle_bin_menu_content(locale, runtime),
-            ActivePopoverSource::DockSettings => build_dock_settings_menu_content(locale, runtime),
+            ActivePopoverSource::DockSettings => build_dock_settings_menu_content(locale),
             ActivePopoverSource::WidgetGallery
             | ActivePopoverSource::WidgetStackEditor(_)
             | ActivePopoverSource::WidgetInspector(_)

@@ -2,18 +2,27 @@
 //! and About This PC summary cards — with zero outer HWND shadow clipping and full `zh-CN` /
 //! `en-US` localization.
 
+#[allow(dead_code)]
 mod control_center;
 mod floating_panels;
 pub use floating_panels::{floating_panel_regions, has_center_mist};
+#[allow(dead_code)]
 mod control_center_sheets;
+#[allow(dead_code)]
 mod battery;
 mod hit_test;
 mod icons;
 mod ime;
 mod layout;
 mod menu;
+mod menu_large;
+mod panels;
+mod panels_status;
+pub use panels_status::{PanelClock, PanelWeather};
 mod model;
+#[allow(dead_code)]
 mod notification;
+#[allow(dead_code)]
 mod notification_widgets;
 mod render;
 mod safely_remove;
@@ -91,7 +100,7 @@ pub use icons::{
 };
 pub use layout::{
     POPOVER_SUBMENU_GAP_DIP, compute_max_submenu_width_dip, compute_menu_submenu_layout_dip,
-    compute_popover_size_dip,
+    compute_popover_size_dip, is_large_menu, menu_corner_radius_dip,
 };
 pub use model::{
     ControlTile,
@@ -101,7 +110,7 @@ pub use model::{
     ControlCenterNetworkKind, ControlCenterSheetKind, ControlCenterState,
     DOWNLOADS_STACK_OPEN_FOLDER_PREFIX, DOWNLOADS_STACK_OPEN_ITEM_PREFIX, DownloadsStackAction,
     DownloadsStackItem, FolderPresentation, EthernetAdapterViewItem, MenuConfirmFlashPhase, MenuItemHit,
-    MenuSubmenuLayoutDip, MenuSubmenuSide, NetworkMenuState, NetworkMenuTab, PopoverBoolCallback,
+    MenuSubmenuLayoutDip, MenuSubmenuSide, MenuTile, NetworkMenuState, NetworkMenuTab, PopoverBoolCallback,
     PopoverBtToggleDeviceCallback, PopoverCallbacks, PopoverContent, PopoverLocaleCallback,
     PopoverMenuActionCallback, PopoverMenuItem, PopoverNotificationIdCallback,
     PopoverSheetChangedCallback, PopoverSimpleCallback, PopoverStageAnimModeCallback,

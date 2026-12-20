@@ -31,6 +31,9 @@ use super::{
 #[path = "controller_lifecycle.rs"]
 mod lifecycle;
 
+/// Part of the mist radius over which the blur is complete.
+const MIST_PLATEAU: f32 = 0.72;
+
 struct ExtraBackdropSlot {
     visual: SpriteVisual,
     clip: ActiveClip,
@@ -217,6 +220,12 @@ fn update_sprite_visual_region(
     phys: PhysicalBackdropRegion,
     eff_sm: f32,
 ) -> Result<bool> {
+    if !*is_visible {
+        // A fade cut short when the region was hidden would leave it fully transparent.
+        let _ = visual.StopAnimation(&windows_core::HSTRING::from("Opacity"));
+        let _ = visual.SetOpacity(1.0);
+    }
+
     let want_squircle = eff_sm > 0.001 && phys.corner_radius > 0.0;
     let geometry_unchanged = last_clip_region.is_some_and(|prev| same_clip_geometry(prev, phys))
         && clip.is_squircle() == want_squircle
@@ -328,7 +337,8 @@ pub struct HostBackdropController {
     extra_visuals: Vec<ExtraBackdropSlot>,
     host_backdrop: CompositionBackdropBrush,
     active_brush: CompositionBrush,
-    panel_feathered: bool,
+    /// Reach of the radial mask when this backdrop is the mist behind a top-bar panel.
+    mist_reach: Option<(f32, f32)>,
     effect_factory: Option<CompositionEffectFactory>,
     blur_sigma_animatable: bool,
     d2d_factory: Option<ID2D1Factory>,
@@ -504,7 +514,7 @@ impl HostBackdropController {
             extra_visuals: Vec::new(),
             host_backdrop,
             active_brush,
-            panel_feathered: false,
+            mist_reach: None,
             effect_factory,
             blur_sigma_animatable,
             d2d_factory,
@@ -566,72 +576,67 @@ impl HostBackdropController {
         self.update_regions_with_smoothing(regions, dpi_scale, FIGMA_CORNER_SMOOTHING_DEFAULT)
     }
 
-    /// Fade the system blur itself into the desktop. Relative coordinates keep
-    /// the mask valid when DPI or the number of notifications changes.
-    pub fn set_panel_feathered(&mut self, enabled: bool) -> Result<()> {
-        if self.panel_feathered == enabled {
-            return Ok(());
-        }
-        let brush = if enabled {
-            self.feathered_brush().map_err(|error|
-                CompositorError::win32("Create panel blur mask", error.to_string()))?
-        } else {
-            self.active_brush.clone()
-        };
-        self.visual.SetBrush(&brush)
-            .map_err(|error| CompositorError::win32("Set panel blur mask", error.to_string()))?;
-        self.panel_feathered = enabled;
-        self.request_commit();
-        Ok(())
-    }
-
-    /// Alpha-only radial feather mask (no color tint) for the center mist blur.
-    pub(super) fn mist_alpha_mask(&self) -> windows_core::Result<windows::UI::Composition::CompositionRadialGradientBrush> {
-        const MIST_PEAK_ALPHA: f32 = 255.0 * 0.86;
+    /// Alpha-only radial mask centred on the top right corner. The blur is complete over the inner
+    /// part, where the glass modules are, and dissolves into the desktop beyond it. `reach` is the
+    /// ellipse radius relative to the surface and may exceed `1.0` at a screen edge.
+    pub(super) fn mist_alpha_mask(
+        &self,
+        reach: (f32, f32),
+    ) -> windows_core::Result<windows::UI::Composition::CompositionRadialGradientBrush> {
         let gradient = self.compositor.CreateRadialGradientBrush()?;
         let mut center = vec2_zero(SpriteVisual::Size);
-        (center.X, center.Y) = (1.0, 0.28);
+        (center.X, center.Y) = (1.0, 0.0);
         gradient.SetEllipseCenter(center)?;
         let mut radius = vec2_zero(SpriteVisual::Size);
-        (radius.X, radius.Y) = (1.0, 0.72);
+        (radius.X, radius.Y) = reach;
         gradient.SetEllipseRadius(radius)?;
         let stops = gradient.ColorStops()?;
         for i in 0..=16 {
-            let t = i as f32 / 16.0;
-            let weight = 1.0 - t * t * (3.0 - 2.0 * t);
+            let u = i as f32 / 16.0;
+            let weight = 1.0 - u * u * (3.0 - 2.0 * u);
+            let offset = MIST_PLATEAU + (1.0 - MIST_PLATEAU) * u;
             let color = windows::UI::Color {
-                A: (weight * MIST_PEAK_ALPHA).round() as u8,
+                A: (weight * 255.0).round() as u8,
                 R: 255, G: 255, B: 255,
             };
-            stops.Append(&self.compositor.CreateColorGradientStopWithOffsetAndColor(t, color)?)?;
+            stops.Append(&self.compositor.CreateColorGradientStopWithOffsetAndColor(offset, color)?)?;
         }
         Ok(gradient)
     }
 
-    fn feathered_brush(&self) -> windows_core::Result<CompositionBrush> {
+    /// The active blur seen through [`Self::mist_alpha_mask`].
+    fn mist_brush(&self, reach: (f32, f32)) -> windows_core::Result<CompositionBrush> {
         let mask = self.compositor.CreateMaskBrush()?;
         mask.SetSource(&self.active_brush)?;
-        mask.SetMask(&self.mist_alpha_mask()?)?;
+        mask.SetMask(&self.mist_alpha_mask(reach)?)?;
         mask.cast()
     }
 
-    /// Attach a desktop-sized colorless, semi-transparent blur mist behind a center.
-    pub fn attach_center_mist(hwnd: isize, width: i32, height: i32) -> Result<Self> {
-        let mut backdrop = Self::attach_with_style(hwnd, BackdropStyle {
-            blur_sigma: 40.0, saturation: 1.0, use_effect_brush: true,
-        })?;
-        backdrop.set_panel_feathered(true)?;
-        backdrop.update_region(BackdropRegion::new(0., 0., width as f32, height as f32, 0.), 1.)?;
-        backdrop.request_commit();
-        Ok(backdrop)
+    /// Fades every visible blur region in from nothing over `millis`.
+    pub fn fade_in(&self, millis: i64) {
+        let start = || -> windows_core::Result<()> {
+            let animation = self.compositor.CreateScalarKeyFrameAnimation()?;
+            animation.InsertKeyFrame(0.0, 0.0)?;
+            animation.InsertKeyFrame(1.0, 1.0)?;
+            animation.SetDuration(windows::Foundation::TimeSpan { Duration: millis * 10_000 })?;
+            let property = windows_core::HSTRING::from("Opacity");
+            self.visual.StartAnimation(&property, &animation)?;
+            for slot in self.extra_visuals.iter().filter(|slot| slot.is_visible) {
+                slot.visual.StartAnimation(&property, &animation)?;
+            }
+            Ok(())
+        };
+        if start().is_ok() {
+            self.request_commit();
+        }
     }
 
-    /// Attach a theme- and material-tinted blur mist behind Control Center / Notification Center
-    /// using the same Clear / Tinted / Frosted color logic as Dock Liquid Glass.
+    /// Attach the blurred, tinted desktop behind a top-bar panel.
     pub fn attach_center_mist_styled(
         hwnd: isize,
         width: i32,
         height: i32,
+        reach: (f32, f32),
         mist_style: CenterMistStyle,
     ) -> Result<Self> {
         let style = BackdropStyle {
@@ -641,7 +646,11 @@ impl HostBackdropController {
         };
         let mut backdrop =
             Self::attach_with_style_and_matrix(hwnd, style, Some(mist_style.color_matrix()))?;
-        backdrop.set_panel_feathered(true)?;
+        backdrop
+            .mist_brush(reach)
+            .and_then(|brush| backdrop.visual.SetBrush(&brush))
+            .map_err(|e| CompositorError::win32("Set panel blur mask", e.to_string()))?;
+        backdrop.mist_reach = Some(reach);
         backdrop.update_region(BackdropRegion::new(0., 0., width as f32, height as f32, 0.), 1.)?;
         backdrop.request_commit();
         Ok(backdrop)

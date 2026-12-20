@@ -740,6 +740,14 @@ pub fn capture_window_bgra_with_max_width(
     })
 }
 
+/// Mean luminance (`0.0..=1.0`) of what is currently on screen inside a physical-pixel rectangle.
+pub fn screen_rect_mean_luma(left: i32, top: i32, right: i32, bottom: i32) -> Option<f32> {
+    let screen = OwnedScreenDc::acquire().ok()?;
+    let rect = RECT { left, top, right, bottom };
+    let bgra = capture_screen_rect_bgra(&screen, rect, 16, 16)?;
+    Some(crate::compute_bgra_mean_luma(&bgra))
+}
+
 /// Captures `hwnd` into a `BGRA` snapshot (clamped to `1280px` wide) using `PrintWindow(PW_RENDERFULLCONTENT)`.
 pub fn capture_window_bgra(hwnd_raw: isize) -> Option<WindowBgraSnapshot> {
     capture_window_bgra_with_max_width(hwnd_raw, MAX_SNAP_WIDTH_PX)

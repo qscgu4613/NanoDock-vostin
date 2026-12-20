@@ -94,10 +94,7 @@ pub(super) fn panel_background(stage: rune::El, state: &super::PopoverState, rad
     if has_center_mist(&state.content) && !state.reduce_transparency {
         return stage;
     }
-    if matches!(
-        state.content,
-        PopoverContent::NetworkMenu(_) | PopoverContent::Battery(_) | PopoverContent::Ime(_)
-    ) {
+    if matches!(state.content, PopoverContent::Ime(_)) {
         return stage;
     }
     stage.radius(radius).continuous_corners()
