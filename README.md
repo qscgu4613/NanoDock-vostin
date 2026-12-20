@@ -4,7 +4,7 @@
 >
 > **Redesigned interface**
 > - The top bar is now a set of floating glass pills; clicks anywhere else reach the window below. The clock shows seconds.
-> - All panels on the right (Control Center, time and notifications, network, battery and others) were rebuilt with larger controls.
+> - Control Center and the time and notifications, network and battery panels were rebuilt with larger controls; the time panel gained a calendar and weather. The input method panel is unchanged.
 > - The left menu was rebuilt as a large menu with common tools and power actions.
 > - Tray icons live in an expandable card; single-colour icons follow the text colour.
 > - The bar, card and panels use liquid glass with refracting edges; bar and menu text adapts to the brightness behind it.
@@ -12,7 +12,7 @@
 >
 > **Behaviour**
 > - With an auto-hiding top bar, the dwell time on the desktop is half of the configured value.
-> - Right-clicking the empty bottom edge while the dock is shown offers Task Manager and taskbar settings; the Applications icon offers the Start button menu.
+> - Right-clicking the empty bottom edge while the dock is shown offers Task Manager and the Dock settings of NanoDock (labelled "Taskbar settings"); the Applications icon offers the Start button menu.
 >
 > **Fixes**
 > - Right-clicks on dock icons were sometimes lost while the icons were moving or magnified.
@@ -23,6 +23,15 @@
 >
 > **Other**
 > - Automatic updates are disabled. The public name is NanoDock-vostin; the settings folder is unchanged.
+> - Memory is trimmed only once after startup, so panels open faster, but memory use may be higher over time.
+>
+> **Official features removed or changed**
+> - Control Center no longer offers screenshots, Stage Manager or a custom button layout, and cannot search for or pair new Bluetooth devices; the separate wired adapter page is part of the network page.
+> - The time and notifications panel has no widgets and no widget editing, and notifications cannot be collapsed by group.
+> - The right-click menu on empty Dock space lost the official switches (downloads stack, icon tiles, restarting NanoDock and others); auto-hide and quit remain under All Tools in the left menu.
+> - Power options, Disk Management, Event Viewer and Computer Management moved from the left menu to the right-click menu of the Applications icon.
+> - The language entry was removed from the menus; it is still available in the settings.
+> - The top bar has a fixed height, so the height setting has no effect; the clock always shows seconds.
 >
 > **Known limitations**
 >
