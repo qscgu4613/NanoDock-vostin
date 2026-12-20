@@ -15,6 +15,10 @@ use super::model::{
     AvailableUpdate, CURRENT_VERSION, RELEASES_PAGE_URL, SemVer, UpdateStatus,
 };
 
+/// NanoDock-vostin is an unofficial modified build: it never queries, downloads or installs
+/// official releases. Set to `false` to restore the upstream updater behaviour.
+const NANODOCK_VOSTIN_UPDATES_DISABLED: bool = true;
+
 const STARTUP_CHECK_DELAY_SECS: u64 = 18;
 const PERIODIC_CHECK_INTERVAL_SECS: u64 = 12 * 60 * 60;
 const SETTINGS_PAGE_ABOUT: usize = 7;
@@ -89,6 +93,10 @@ pub fn start_background_updater(
     if runtime.is_headless {
         return;
     }
+    // NanoDock-vostin: no background update checks.
+    if NANODOCK_VOSTIN_UPDATES_DISABLED {
+        return;
+    }
     if BACKGROUND_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -157,6 +165,11 @@ fn skipped_version(runtime: &ShellRuntime) -> String {
 /// Triggers an immediate manual update check from Settings → About.
 pub fn check_for_updates_manual(runtime: &Arc<ShellRuntime>) {
     register_runtime_hooks();
+    // NanoDock-vostin: no network request; only show an explanation.
+    if NANODOCK_VOSTIN_UPDATES_DISABLED {
+        set_status_and_refresh(runtime, UpdateStatus::Disabled);
+        return;
+    }
     {
         let guard = coordinator().lock().unwrap_or_else(|e| e.into_inner());
         if guard.status.is_busy() {

@@ -207,6 +207,8 @@ impl AvailableUpdate {
 pub enum UpdateStatus {
     #[default]
     Idle,
+    /// NanoDock-vostin: unofficial build, update checks are disabled.
+    Disabled,
     Checking,
     UpToDate {
         checked_version: String,
@@ -255,6 +257,13 @@ impl UpdateStatus {
                 UiLocale::ZhTw => format!("目前版本 v{CURRENT_VERSION}（尚未檢查）"),
                 UiLocale::ZhHk => format!("目前版本 v{CURRENT_VERSION}（尚未檢查）"),
                 UiLocale::EnUs => format!("Current v{CURRENT_VERSION} (not checked yet)"),
+            },
+            Self::Disabled => match locale {
+                UiLocale::ZhCn => "此修改版不提供自动更新，请到项目页面查看".into(),
+                UiLocale::ZhTw | UiLocale::ZhHk => "此修改版不提供自動更新，請到專案頁面查看".into(),
+                UiLocale::EnUs => {
+                    "This modified build has no automatic updates; see the project page".into()
+                }
             },
             Self::Checking => match locale {
                 UiLocale::ZhCn => "正在检查 GitHub 最新版本…".into(),

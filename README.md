@@ -1,3 +1,25 @@
+> **NanoDock-vostin: unofficial modified version**
+>
+> This is an unofficial modified version of [DimoADE/NanoDock](https://github.com/DimoADE/NanoDock) v0.2.4, modified on 2026-12-20 and distributed under the same GPL-3.0 license. Please do not report problems with this version to the original author. This version has no automatic updates and never contacts the official repository to check for or install updates.
+>
+> **Main changes**
+>
+> - Local adaptations (based on v0.2.3): seconds clock, top bar delay, context menu, reworked top bar and panels, tray fixes.
+> - Merged official v0.2.4 and moved the top bar and panels to Liquid Glass: panels regain refraction capture, the top bar capsules and tray cards share one lens, the bar stays transparent while the native taskbar is borrowed, and top bar blur is retried after a failure.
+> - Top bar and panel glass follow the brightness of the background: light glass with dark text on light backgrounds, a more transparent dark glass on dark backgrounds; monochrome tray icons follow the text color; slider fills are white. While the top bar is shown, the brightness behind it is sampled every 0.7 seconds.
+> - Refraction enabled for the top bar and panels with a thinner base tint; opacity uses the official values and the light/dark switch point is 0.5.
+> - When the top bar fails to appear (the pointer rests on the top edge for more than 0.6 seconds and the bar is still hidden), the conditions are written to the log.
+> - Tray cards expand from their button: the glass grows from the arrow button to full size and the icons fade in afterwards; opening a tray card or panel sends a light spreading from the clicked button to both sides; the glass of tray cards, the left menu and expanded panels is thicker. With "Reduce motion" on there is no expansion animation and no light.
+> - The public name is now NanoDock-vostin (About page and file properties). Internal identifiers, the settings directory and the exe file name are unchanged, so existing settings keep working.
+> - Update checks are disabled: no automatic check, download or installation; the manual "Check for updates" button only shows an explanation.
+>
+> **Known limitations**
+>
+> - Used only on one Windows 11 computer with a single monitor; multiple monitors are untested.
+> - The program is not digitally signed.
+> - On the first expansion of a tray card after each start, the text behind it is not fully blurred for about 0.1 seconds; the cause is not yet known.
+> - Before the merge, the official test suite had about 4518 passing and about 82 failing tests, not checked one by one; the tests were not run again for this version.
+
 <div align="center">
 
 # NanoDock

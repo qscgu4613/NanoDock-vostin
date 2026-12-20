@@ -513,11 +513,20 @@ impl ShellRuntime {
         let (update_summary, has_available_update, update_is_error) =
             self.updater_ui_snapshot(locale);
         let mut about_rows = vec![
-            (Version, Detail(env!("CARGO_PKG_VERSION").into())),
+            (
+                Version,
+                Detail(format!(
+                    "{} · NanoDock-vostin (unofficial modified build)",
+                    env!("CARGO_PKG_VERSION")
+                )),
+            ),
             (Repo, Link("github.com/DimoADE/NanoDock".into())),
             (License, Link("GPL-3.0".into())),
             (Changelog, Command),
-            (Contact, Link("xiexing1001@gmail.com".into())),
+            (
+                Contact,
+                Detail("Unofficial build: do not report issues to the original author".into()),
+            ),
             (UpdateSection, Section),
             (AutoCheckUpdates, Switch(prefs.auto_check_updates)),
             (UpdateStatus, Detail(update_summary)),

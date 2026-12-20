@@ -213,13 +213,13 @@ BEGIN\n\
     BEGIN\n\
         BLOCK \"040904b0\"\n\
         BEGIN\n\
-            VALUE \"CompanyName\", \"NanoDock\"\n\
-            VALUE \"FileDescription\", \"NanoDock Desktop Shell\"\n\
+            VALUE \"CompanyName\", \"NanoDock-vostin (unofficial modified build)\"\n\
+            VALUE \"FileDescription\", \"NanoDock-vostin Desktop Shell (unofficial modified build of NanoDock)\"\n\
             VALUE \"FileVersion\", \"{ver_str}\"\n\
             VALUE \"InternalName\", \"NanoDock\"\n\
-            VALUE \"LegalCopyright\", \"MIT License - NanoDock\"\n\
+            VALUE \"LegalCopyright\", \"GPL-3.0 - NanoDock by DimoADE, modified as NanoDock-vostin\"\n\
             VALUE \"OriginalFilename\", \"NanoDock.exe\"\n\
-            VALUE \"ProductName\", \"NanoDock\"\n\
+            VALUE \"ProductName\", \"NanoDock-vostin\"\n\
             VALUE \"ProductVersion\", \"{ver_str}\"\n\
         END\n\
     END\n\
