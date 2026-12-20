@@ -99,7 +99,7 @@ impl UiIconStore {
                     frame_hash,
                     is_blank_frame,
                     is_blinking: entry.is_blinking,
-                    dark_glyph: cache.slot_is_dark_glyph(&cache_key),
+                    plain_glyph: cache.slot_is_plain_glyph(&cache_key),
                 }
             })
             .collect();

@@ -5,11 +5,45 @@ use rune::{Color, El, Icon, Shadow, Spring, TextStyle, el, icon, text};
 
 use crate::colors::srgb_rgba;
 
-pub const INK: Color = Color::WHITE;
+/// Backdrops brighter than this get light glass with dark lettering, like the Dock.
+pub const LIGHT_GLASS_LUMA: f32 = 0.6;
 
+thread_local! {
+    static ON_LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Chooses light or dark glass for the view that is about to be built on this thread.
+pub fn set_backdrop(luma: f32, solid: bool) {
+    ON_LIGHT.set(!solid && luma > LIGHT_GLASS_LUMA);
+}
+
+fn on_light() -> bool {
+    ON_LIGHT.get()
+}
+
+/// Lettering and glyphs: white on dark glass, near black on light glass.
 #[must_use]
 pub fn ink(alpha: f32) -> Color {
-    Color::WHITE.alpha(alpha)
+    if on_light() { srgb_rgba(22, 24, 30, 1.0).alpha(alpha) } else { Color::WHITE.alpha(alpha) }
+}
+
+/// Faint tile behind an icon.
+#[must_use]
+pub fn tile() -> Color {
+    ink(if on_light() { 0.07 } else { 0.17 })
+}
+
+/// `(track, fill)` of a slider; the fill is white on either glass.
+#[must_use]
+pub fn slider_colors() -> (Color, Color) {
+    let track = if on_light() { ink(0.2) } else { Color::TRANSPARENT };
+    (track, Color::WHITE.alpha(0.97))
+}
+
+/// Lettering on a surface filled with [`ink`].
+#[must_use]
+pub fn inverse() -> Color {
+    if on_light() { Color::WHITE } else { srgb_rgba(18, 21, 31, 1.0) }
 }
 
 /// Text style of the bar and its panels.
@@ -28,16 +62,19 @@ pub fn glyph(source: &'static Icon, size: f32, color: Color) -> El {
     icon(source, size).color(color).motion(Spring::NONE)
 }
 
-/// How much the glass must darken what lies behind it so that white lettering stays readable.
+/// How much dark glass must darken what lies behind it so that white lettering stays readable.
 #[must_use]
 pub fn veil_alpha(luma: f32) -> f32 {
     let t = ((luma - 0.12) / 0.68).clamp(0.0, 1.0);
-    0.14 + 0.59 * t * t * (3.0 - 2.0 * t)
+    0.10 + 0.42 * t * t * (3.0 - 2.0 * t)
 }
 
-/// Cool dark veil laid between the blurred desktop and the glass.
+/// Thin veil laid between the blurred desktop and the glass.
 #[must_use]
 pub fn veil(luma: f32) -> Color {
+    if on_light() {
+        return srgb_rgba(255, 255, 255, 0.34);
+    }
     // Over bright windows a little more blue keeps the dense tint from looking like plain grey.
     let t = ((luma - 0.12) / 0.68).clamp(0.0, 1.0);
     let mix = |dark: f32, bright: f32| (dark + (bright - dark) * t).round() as u8;
@@ -68,7 +105,7 @@ pub fn flat_pane(base: El, radius: f32) -> El {
 /// The Dock's liquid glass (refracting edge, directional light), without its grey fills: the veil
 /// of the caller alone keeps the white lettering readable.
 fn liquid_spec() -> macos_optical::LiquidGlassSpec {
-    let mut spec = crate::surface_material::base_liquid_glass_spec(true, true, 0);
+    let mut spec = crate::surface_material::base_liquid_glass_spec(!on_light(), true, 0);
     spec.base_fills = Default::default();
     if let Some(physical) = &mut spec.physical {
         physical.tint_alpha = 0.0;
@@ -89,7 +126,7 @@ pub fn badge(size: f32, source: &'static Icon, glyph_size: f32, on: Option<Color
         .center()
         .radius(size * 0.5)
         .fill(on.unwrap_or(ink(0.15)))
-        .child(glyph(source, glyph_size, INK))
+        .child(glyph(source, glyph_size, if on.is_some() { Color::WHITE } else { ink(1.0) }))
 }
 
 #[must_use]

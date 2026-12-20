@@ -788,7 +788,7 @@ pub(super) fn grid_button(
             .continuous_corners()
             .clip_rounded(icon_size * 0.2)
             .pixels_fit(&item.icon, SurfaceFit::Fit);
-        Some(if item.dark_glyph { image.pixels_tint(Color::WHITE.alpha(0.95)) } else { image })
+        Some(if item.plain_glyph { image.pixels_tint(crate::glass::ink(0.95)) } else { image })
     } else if item.is_effectively_blank() {
         None
     } else {

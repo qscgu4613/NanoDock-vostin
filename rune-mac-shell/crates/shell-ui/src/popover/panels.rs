@@ -309,17 +309,19 @@ fn slider(
         ControlCenterSliderKind::Volume => s.apply_volume_from_fraction(fraction),
         ControlCenterSliderKind::Brightness => s.apply_brightness_from_fraction(fraction),
     };
+    let (track_color, fill_color) = crate::glass::slider_colors();
     let mut body = el()
         .key(key)
         .role("slider")
         .label(title)
         .size(CELL, HALF)
+        .fill(track_color)
         .clip_rounded(CELL * 0.5)
         .child(
             el().key("fill")
                 .absolute(0.0, HALF - filled)
                 .size(CELL, filled)
-                .fill(ink(0.97))
+                .fill(fill_color)
                 .motion(Spring::NONE)
                 .instant_changes(),
         )

@@ -284,12 +284,15 @@ impl CenterMistStyle {
         1.6
     }
 
-    /// Cool dark tint keeping white lettering readable: light over a dark desktop, denser over
-    /// bright windows.
+    /// Cool dark tint behind white lettering, or a thin white one behind dark lettering over a
+    /// bright desktop (same limit as `shell_ui::glass::LIGHT_GLASS_LUMA`).
     #[inline]
     pub fn tint_rgba(self) -> [f32; 4] {
+        if self.luma_percent > 60 {
+            return [0.97, 0.975, 0.985, 0.42];
+        }
         let t = ((f32::from(self.luma_percent.min(100)) / 100.0 - 0.12) / 0.68).clamp(0.0, 1.0);
-        let alpha = 0.24 + 0.44 * t * t * (3.0 - 2.0 * t);
+        let alpha = 0.20 + 0.40 * t * t * (3.0 - 2.0 * t);
         let channel = |dark: f32, bright: f32| (dark + (bright - dark) * t) / 255.0;
         [channel(16.0, 19.0), channel(20.0, 29.0), channel(36.0, 64.0), alpha]
     }

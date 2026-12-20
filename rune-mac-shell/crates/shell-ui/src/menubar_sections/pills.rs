@@ -280,7 +280,7 @@ fn battery(percent: u8, charging: bool, s: &MenuBarState, look: &Look) -> El {
     let (fill, number) = if low {
         (hue::red(), Color::WHITE)
     } else {
-        (Color::WHITE, srgb_rgba(18, 21, 31, 1.0))
+        (ink(1.0), glass::inverse())
     };
     let width = if percent >= 100 { 35.0 } else { 31.0 };
     let body = el()
@@ -545,7 +545,7 @@ fn tray_card(s: &MenuBarState, look: &Look, width: f32) -> Option<El> {
     for line in s.tray_items.chunks(TRAY_COLUMNS) {
         let mut cells = row().w_full().h(TRAY_CELL_H).gap(TRAY_GAP);
         for item in line {
-            cells = cells.child(tray::grid_button(item, TRAY_CELL_W, TRAY_CELL_H, 18.0, 26.0, ink(0.17)));
+            cells = cells.child(tray::grid_button(item, TRAY_CELL_W, TRAY_CELL_H, 18.0, 26.0, glass::tile()));
         }
         grid = grid.child(cells);
     }
@@ -553,6 +553,7 @@ fn tray_card(s: &MenuBarState, look: &Look, width: f32) -> Option<El> {
 }
 
 pub(super) fn bar_view(s: &MenuBarState, motion: ShellMotionProfile, width: f32) -> El {
+    glass::set_backdrop(s.backdrop_luma, s.reduce_transparency);
     let look = Look {
         fg: s.effective_foreground_opacity(),
         solid: s.reduce_transparency,

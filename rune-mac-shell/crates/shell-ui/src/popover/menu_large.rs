@@ -36,7 +36,7 @@ fn tiles(tiles: &[MenuTile], flash: Option<(&str, MenuConfirmFlashPhase)>, hover
         let slot = TILE_INDEX + index;
         let lit = flashing(flash, &tile.id) || (flash.is_none() && hovered == Some(slot));
         let (fill, fg) = match (tile.active, lit) {
-            (true, _) => (ink(0.94), crate::colors::srgb_rgba(24, 28, 40, 1.0)),
+            (true, _) => (ink(0.94), glass::inverse()),
             (false, true) => (ink(0.26), ink(1.0)),
             (false, false) => (ink(0.13), ink(1.0)),
         };
