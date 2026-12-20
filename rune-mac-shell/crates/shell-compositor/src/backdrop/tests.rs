@@ -717,18 +717,12 @@ fn center_mist_is_one_tinted_blur_that_is_complete_behind_the_panel() {
 }
 
 #[test]
-fn center_mist_darkens_until_the_backdrop_is_bright_enough_for_light_glass() {
-    let neutral = tinted_saturation_color_matrix(1.0, [0.5, 0.5, 0.5, 0.0]);
-    assert_eq!(neutral, saturation_color_matrix(1.0));
-
-    let at = |luma_percent| CenterMistStyle { luma_percent, ..Default::default() };
-    let white_through = |style: CenterMistStyle| {
+fn center_mist_keeps_white_lettering_readable_over_a_white_desktop() {
+    for dark in [false, true] {
+        let style = CenterMistStyle { dark, tinted: false, ..Default::default() };
         let m = style.color_matrix();
-        m[0] + m[4] + m[8] + m[16]
-    };
-    assert!(at(10).tint_rgba()[3] < at(50).tint_rgba()[3]);
-    assert!(white_through(at(60)) < 0.75, "white lettering needs a dark ground");
-    assert!(white_through(at(61)) > 0.95, "dark lettering needs a light ground");
+        assert!(m[0] + m[4] + m[8] + m[16] < 0.45, "white lettering needs a dark ground");
+    }
 }
 
 #[test]

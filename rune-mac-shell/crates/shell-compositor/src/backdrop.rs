@@ -260,44 +260,69 @@ impl Default for BackdropStyle {
 /// ColorMatrix` (vibrancy boost + theme-aware luminance tint) feathered radially into the desktop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CenterMistStyle {
-    /// Brightness (`0..=100`) of the desktop behind the panel when it opened.
-    pub luma_percent: u8,
+    pub dark: bool,
+    pub frosted: bool,
+    pub tinted: bool,
     pub blur_percent: u32,
 }
 
 impl Default for CenterMistStyle {
     fn default() -> Self {
-        Self { luma_percent: 30, blur_percent: 100 }
+        Self {
+            dark: true,
+            frosted: false,
+            tinted: true,
+            blur_percent: 25,
+        }
     }
 }
 
 impl CenterMistStyle {
-    /// Standard deviation (in DIPs) of the blur, scaled by the global blur setting.
+    /// Resolves the D2D1 `GaussianBlur` standard deviation (in DIPs) scaled by global blur.
     #[inline]
     pub fn blur_sigma(self) -> f32 {
-        22.0 + self.blur_percent.min(100) as f32 * 0.12
+        (24.0 + self.blur_percent.min(100) as f32 * 0.36).clamp(20.0, 60.0)
     }
 
-    /// Colors behind the glass stay rich instead of turning grey.
+    /// Resolves the Rec.709 vibrancy saturation boost so underlying wallpaper hues stay clean.
     #[inline]
     pub fn saturation(self) -> f32 {
-        1.6
+        if self.frosted {
+            1.14
+        } else if self.dark {
+            1.20
+        } else {
+            1.18
+        }
     }
 
-    /// Cool dark tint behind white lettering, or a thin white one behind dark lettering over a
-    /// bright desktop (same limit as `shell_ui::glass::LIGHT_GLASS_LUMA`).
+    /// Resolves the `(r, g, b, alpha)` tint for the Control Center & Notification Center mist.
+    ///
+    /// Matches macOS's always-dark scrim behind Control Center and Notification Center: both Light
+    /// and Dark shell themes lay down a deep charcoal/midnight darkening veil over the desktop so
+    /// bright windows are darkened and dark wallpapers become even deeper, guaranteeing crisp
+    /// white-foreground contrast on the floating Liquid Glass cards above.
     #[inline]
     pub fn tint_rgba(self) -> [f32; 4] {
-        if self.luma_percent > 60 {
-            return [0.97, 0.975, 0.985, 0.42];
+        match (self.dark, self.frosted, self.tinted) {
+            // Dark Frosted: deep smoky charcoal scrim avoiding washed-out light-gray haze.
+            (true, true, _) => [14.0 / 255.0, 15.0 / 255.0, 20.0 / 255.0, 0.70],
+            // Dark Liquid Glass Tinted: rich macOS midnight veil for strong glass card contrast.
+            (true, false, true) => [10.0 / 255.0, 11.0 / 255.0, 15.0 / 255.0, 0.76],
+            // Dark Liquid Glass Clear: deep dark veil that stays airier than Tinted.
+            (true, false, false) => [12.0 / 255.0, 13.0 / 255.0, 18.0 / 255.0, 0.64],
+            // Light Frosted: dark charcoal veil paired with dark-surface white card typography.
+            (false, true, _) => [16.0 / 255.0, 18.0 / 255.0, 24.0 / 255.0, 0.68],
+            // Light Liquid Glass Tinted: always-dark macOS scrim so white text stays crisp on any
+            // bright or dark wallpaper behind the floating glass cards.
+            (false, false, true) => [12.0 / 255.0, 13.0 / 255.0, 18.0 / 255.0, 0.72],
+            // Light Liquid Glass Clear: slightly airier dark veil that still darkens bright
+            // desktops and deepens dark wallpapers for white card text legibility.
+            (false, false, false) => [14.0 / 255.0, 16.0 / 255.0, 22.0 / 255.0, 0.62],
         }
-        let t = ((f32::from(self.luma_percent.min(100)) / 100.0 - 0.12) / 0.68).clamp(0.0, 1.0);
-        let alpha = 0.20 + 0.40 * t * t * (3.0 - 2.0 * t);
-        let channel = |dark: f32, bright: f32| (dark + (bright - dark) * t) / 255.0;
-        [channel(16.0, 19.0), channel(20.0, 29.0), channel(36.0, 64.0), alpha]
     }
 
-    /// Computes the combined 5x4 D2D1 `ColorMatrix` (saturation + tint) for this mist style.
+    /// Computes the combined 5x4 D2D1 `ColorMatrix` (saturation + theme tint) for this mist style.
     #[inline]
     pub fn color_matrix(self) -> [f32; 20] {
         let mut matrix = tinted_saturation_color_matrix(self.saturation(), self.tint_rgba());

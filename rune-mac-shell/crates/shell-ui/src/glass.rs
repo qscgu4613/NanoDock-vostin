@@ -1,12 +1,11 @@
 //! Clear glass surfaces and heavy rounded glyphs shared by the top bar and its panels.
-use std::f32::consts::PI;
 
 use rune::{Color, El, Icon, Shadow, Spring, TextStyle, el, icon, text};
 
 use crate::colors::srgb_rgba;
 
 /// Backdrops brighter than this get light glass with dark lettering, like the Dock.
-pub const LIGHT_GLASS_LUMA: f32 = 0.6;
+pub const LIGHT_GLASS_LUMA: f32 = 0.5;
 
 thread_local! {
     static ON_LIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -62,23 +61,10 @@ pub fn glyph(source: &'static Icon, size: f32, color: Color) -> El {
     icon(source, size).color(color).motion(Spring::NONE)
 }
 
-/// How much dark glass must darken what lies behind it so that white lettering stays readable.
+/// Thin tint under the glass of the bar, its card and its menus: the official menu track.
 #[must_use]
-pub fn veil_alpha(luma: f32) -> f32 {
-    let t = ((luma - 0.12) / 0.68).clamp(0.0, 1.0);
-    0.04 + 0.26 * t * t * (3.0 - 2.0 * t)
-}
-
-/// Thin veil laid between the blurred desktop and the glass.
-#[must_use]
-pub fn veil(luma: f32) -> Color {
-    if on_light() {
-        return srgb_rgba(255, 255, 255, 0.10);
-    }
-    // Over bright windows a little more blue keeps the dense tint from looking like plain grey.
-    let t = ((luma - 0.12) / 0.68).clamp(0.0, 1.0);
-    let mix = |dark: f32, bright: f32| (dark + (bright - dark) * t).round() as u8;
-    srgb_rgba(mix(20.0, 22.0), mix(25.0, 33.0), mix(42.0, 72.0), veil_alpha(luma))
+pub fn veil() -> Color {
+    crate::surface_material::lens_track_color(!on_light())
 }
 
 /// Turns `base` into a pane of clear glass.
@@ -108,7 +94,7 @@ fn liquid_spec() -> macos_optical::LiquidGlassSpec {
     // A desktop lens needs a frost radius above zero; without one it never refracts.
     let mut spec = crate::surface_material::base_liquid_glass_spec(
         !on_light(),
-        true,
+        false,
         crate::surface_material::LIQUID_GLASS_MAX_CARD_BLUR_PERCENT,
     );
     spec.base_fills = Default::default();

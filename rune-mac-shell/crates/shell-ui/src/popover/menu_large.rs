@@ -159,7 +159,7 @@ pub(super) fn card(s: &PopoverState, key: String, size: (f32, f32), body: El, ra
     let fill = if s.reduce_transparency {
         crate::colors::srgb_rgba(38, 42, 54, 1.0)
     } else {
-        glass::veil(s.backdrop_luma)
+        glass::veil()
     };
     glass::pane(
         el().key(key)

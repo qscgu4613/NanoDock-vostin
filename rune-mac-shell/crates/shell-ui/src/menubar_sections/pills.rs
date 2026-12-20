@@ -96,7 +96,6 @@ pub fn bar_surfaces(monitor_id: isize, is_primary: bool) -> Vec<BarSurface> {
 struct Look {
     fg: f32,
     solid: bool,
-    luma: f32,
     still: bool,
     direct: bool,
 }
@@ -114,7 +113,7 @@ fn pill(key: &'static str, slot: usize, look: &Look) -> El {
         .px(BUTTON_INSET)
         .center_y()
         .instant_changes()
-        .fill(if look.solid { srgb_rgba(38, 42, 54, 1.0) } else { glass::veil(look.luma) })
+        .fill(if look.solid { srgb_rgba(38, 42, 54, 1.0) } else { glass::veil() })
         .on_layout_tx(move |state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
             record_surface(state.monitor_id, slot, rect);
             tx.live_only();
@@ -522,7 +521,7 @@ fn tray_card(s: &MenuBarState, look: &Look, width: f32) -> Option<El> {
         .h(tray_card_height(s.tray_items.len()))
         .padding(TRAY_PAD)
         .gap(TRAY_GAP)
-        .fill(if look.solid { srgb_rgba(38, 42, 54, 1.0) } else { glass::veil(look.luma) })
+        .fill(if look.solid { srgb_rgba(38, 42, 54, 1.0) } else { glass::veil() })
         .absolute((width - BAR_SIDE_DIP - BAR_PANEL_WIDTH_DIP).max(0.0), BAR_PANEL_TOP_DIP)
         .opacity(progress.clamp(0.0, 1.0))
         .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
@@ -557,7 +556,6 @@ pub(super) fn bar_view(s: &MenuBarState, motion: ShellMotionProfile, width: f32)
     let look = Look {
         fg: s.effective_foreground_opacity(),
         solid: s.reduce_transparency,
-        luma: s.backdrop_luma,
         still: s.reduce_motion,
         direct: s.headless_direct_triggers,
     };

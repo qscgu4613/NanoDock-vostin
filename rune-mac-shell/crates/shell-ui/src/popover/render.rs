@@ -459,7 +459,9 @@ fn build_popover_body(
 /// Uses standard circular corners (`n = 2`) matching DirectComposition's `update_circular_rounded_region`
 /// plus a DPI-aware Dual-Hairline Bezel and an outer transparent shadow margin when `shadow_margin_dip > 0.0`.
 pub fn popover_view(s: &PopoverState, cx: &mut Cx<PopoverState>) -> El {
-    crate::glass::set_backdrop(s.backdrop_luma, s.reduce_transparency);
+    // The mist behind a panel is always dark; menus take the tone of the desktop behind them.
+    let luma = if super::floating_panels::has_center_mist(&s.content) { 0.0 } else { s.backdrop_luma };
+    crate::glass::set_backdrop(luma, s.reduce_transparency);
     let dark = super::floating_panels::effective_panel_dark(&s.content, s.dark);
     let scale = cx.env().scale.max(0.5);
     let radius = popover_corner_radius_dip(&s.content);

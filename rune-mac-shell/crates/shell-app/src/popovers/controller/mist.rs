@@ -25,17 +25,27 @@ pub(super) struct CenterMist {
     visible: bool,
 }
 
-fn resolve_center_mist_style(runtime: Option<&ShellRuntime>, luma: f32) -> CenterMistStyle {
-    let blur_percent = runtime.map_or(100, |rt| {
-        rt.settings_store
+fn resolve_center_mist_style(runtime: Option<&ShellRuntime>) -> CenterMistStyle {
+    let Some(rt) = runtime else {
+        return CenterMistStyle::default();
+    };
+    let dark = rt.effective_dark_theme();
+    let (frosted, tinted, blur_percent) = {
+        let store = rt
+            .settings_store
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .settings()
-            .preferences
-            .blur
-    });
+            .unwrap_or_else(|e| e.into_inner());
+        let cfg = store.settings();
+        (
+            cfg.preferences.frosted,
+            cfg.glass_style == shell_win32::dock_store::GlassStyle::Tinted,
+            cfg.preferences.blur,
+        )
+    };
     CenterMistStyle {
-        luma_percent: (luma * 100.0).round().clamp(0.0, 100.0) as u8,
+        dark,
+        frosted,
+        tinted,
         blur_percent,
     }
 }
@@ -214,7 +224,7 @@ impl PopoverController {
         defer_show: bool,
     ) -> Result<(), String> {
         let (bounds, reach) = mist_bounds_for_card(monitor, card);
-        let style = resolve_center_mist_style(runtime, self.backdrop_luma);
+        let style = resolve_center_mist_style(runtime);
         let recreated = self
             .mist
             .as_ref()
