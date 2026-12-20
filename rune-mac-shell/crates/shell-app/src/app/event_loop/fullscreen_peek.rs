@@ -40,6 +40,8 @@ pub(super) struct PrimaryMenubarFsState {
     pub(super) peek: FullscreenOverlayPeek,
     pub(super) peeking: bool,
     luma_checked_ms: u64,
+    /// When the cursor came to rest on the top edge, and whether a missing bar was reported.
+    edge_rest: Option<(u64, bool)>,
 }
 
 impl PrimaryMenubarFsState {
@@ -49,6 +51,7 @@ impl PrimaryMenubarFsState {
             peek: FullscreenOverlayPeek::new(),
             peeking: false,
             luma_checked_ms: 0,
+            edge_rest: None,
         }
     }
 }
@@ -85,7 +88,42 @@ pub(super) fn tick_primary_menubar_fullscreen(
     if hidden && !state.machine.is_transitioning() {
         tick_primary_menubar_fs_peek(state, &ctx);
     }
+    report_missing_bar(state, &ctx, hidden);
     state.peek.is_menubar_armed()
+}
+
+/// Writes one line when the cursor has rested on the top edge well past the dwell time and the
+/// hidden bar still has not been asked to show. No line means the drawing side failed instead.
+fn report_missing_bar(state: &mut PrimaryMenubarFsState, ctx: &PrimaryMenubarFsCtx<'_>, hidden: bool) {
+    const GRACE_MS: u64 = 600;
+    let monitor = ctx.layout.monitor_bounds_px();
+    let scale = (ctx.layout.scale as f32).max(0.5);
+    let at_edge = |guard_dip: f32| {
+        ctx.cursor_opt.is_some_and(|pt| {
+            is_cursor_at_top_wake_edge_with_right_guard(
+                pt, monitor.left, monitor.right, monitor.top, scale, guard_dip,
+            )
+        })
+    };
+    if !hidden || state.peeking || !at_edge(MENU_PEEK_CAPTION_GUARD_RIGHT_DIP) {
+        state.edge_rest = None;
+        return;
+    }
+    let (since, reported) = *state.edge_rest.get_or_insert((ctx.now_ms, false));
+    let rested = ctx.now_ms.saturating_sub(since);
+    let dwell = tray_peek_delays(ctx.runtime).0;
+    if reported || rested < dwell + GRACE_MS {
+        return;
+    }
+    state.edge_rest = Some((since, true));
+    shell_win32::log_warn(format!(
+        "menu bar did not show: rested={rested}ms dwell={dwell}ms cursor={:?} button_down={} game={} transitioning={} armed={}",
+        ctx.cursor_opt,
+        ctx.mouse_button_down,
+        ctx.game_monitor == Some(ctx.runtime.primary_monitor_id()),
+        state.machine.is_transitioning(),
+        state.peek.is_menubar_armed(),
+    ));
 }
 
 fn handle_primary_menubar_fs_event(
