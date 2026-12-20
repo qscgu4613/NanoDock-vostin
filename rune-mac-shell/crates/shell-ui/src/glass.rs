@@ -66,14 +66,14 @@ pub fn glyph(source: &'static Icon, size: f32, color: Color) -> El {
 #[must_use]
 pub fn veil_alpha(luma: f32) -> f32 {
     let t = ((luma - 0.12) / 0.68).clamp(0.0, 1.0);
-    0.10 + 0.42 * t * t * (3.0 - 2.0 * t)
+    0.04 + 0.26 * t * t * (3.0 - 2.0 * t)
 }
 
 /// Thin veil laid between the blurred desktop and the glass.
 #[must_use]
 pub fn veil(luma: f32) -> Color {
     if on_light() {
-        return srgb_rgba(255, 255, 255, 0.34);
+        return srgb_rgba(255, 255, 255, 0.10);
     }
     // Over bright windows a little more blue keeps the dense tint from looking like plain grey.
     let t = ((luma - 0.12) / 0.68).clamp(0.0, 1.0);
@@ -105,7 +105,12 @@ pub fn flat_pane(base: El, radius: f32) -> El {
 /// The Dock's liquid glass (refracting edge, directional light), without its grey fills: the veil
 /// of the caller alone keeps the white lettering readable.
 fn liquid_spec() -> macos_optical::LiquidGlassSpec {
-    let mut spec = crate::surface_material::base_liquid_glass_spec(!on_light(), true, 0);
+    // A desktop lens needs a frost radius above zero; without one it never refracts.
+    let mut spec = crate::surface_material::base_liquid_glass_spec(
+        !on_light(),
+        true,
+        crate::surface_material::LIQUID_GLASS_MAX_CARD_BLUR_PERCENT,
+    );
     spec.base_fills = Default::default();
     if let Some(physical) = &mut spec.physical {
         physical.tint_alpha = 0.0;
