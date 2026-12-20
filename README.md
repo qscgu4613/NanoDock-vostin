@@ -2,16 +2,27 @@
 >
 > This is an unofficial modified version of [DimoADE/NanoDock](https://github.com/DimoADE/NanoDock) v0.2.4, modified on 2026-12-20 and distributed under the same GPL-3.0 license. Please do not report problems with this version to the original author. This version has no automatic updates and never contacts the official repository to check for or install updates.
 >
-> **Main changes**
+> **Redesigned interface**
+> - The top bar is now a set of floating glass pills; clicks anywhere else reach the window below. The clock shows seconds.
+> - All panels on the right (Control Center, time and notifications, network, battery and others) were rebuilt with larger controls.
+> - The left menu was rebuilt as a large menu with common tools and power actions.
+> - Tray icons live in an expandable card; single-colour icons follow the text colour.
+> - The bar, card and panels use liquid glass with refracting edges; bar and menu text adapts to the brightness behind it.
+> - The tray card grows out of its button, light spreads from the pressed button, and large panels use thicker glass.
 >
-> - Local adaptations (based on v0.2.3): seconds clock, top bar delay, context menu, reworked top bar and panels, tray fixes.
-> - Merged official v0.2.4 and moved the top bar and panels to Liquid Glass: panels regain refraction capture, the top bar capsules and tray cards share one lens, the bar stays transparent while the native taskbar is borrowed, and top bar blur is retried after a failure.
-> - Top bar and panel glass follow the brightness of the background: light glass with dark text on light backgrounds, a more transparent dark glass on dark backgrounds; monochrome tray icons follow the text color; slider fills are white. While the top bar is shown, the brightness behind it is sampled every 0.7 seconds.
-> - Refraction enabled for the top bar and panels with a thinner base tint; opacity uses the official values and the light/dark switch point is 0.5.
-> - When the top bar fails to appear (the pointer rests on the top edge for more than 0.6 seconds and the bar is still hidden), the conditions are written to the log.
-> - Tray cards expand from their button: the glass grows from the arrow button to full size and the icons fade in afterwards; opening a tray card or panel sends a light spreading from the clicked button to both sides; the glass of tray cards, the left menu and expanded panels is thicker. With "Reduce motion" on there is no expansion animation and no light.
-> - The public name is now NanoDock-vostin (About page and file properties). Internal identifiers, the settings directory and the exe file name are unchanged, so existing settings keep working.
-> - Update checks are disabled: no automatic check, download or installation; the manual "Check for updates" button only shows an explanation.
+> **Behaviour**
+> - With an auto-hiding top bar, the dwell time on the desktop is half of the configured value.
+> - Right-clicking the empty bottom edge while the dock is shown offers Task Manager and taskbar settings; the Applications icon offers the Start button menu.
+>
+> **Fixes**
+> - Right-clicks on dock icons were sometimes lost while the icons were moving or magnified.
+> - Context menus of tray icons such as NVIDIA opened in the top-left corner; they now open below the icon.
+> - Clicking the Bluetooth tray icon could crash Explorer; it now opens Bluetooth settings directly.
+> - The native taskbar flashed briefly when tray icons were clicked.
+> - Blur arrived late when the tray card was first opened after idling; failed blur updates are now retried.
+>
+> **Other**
+> - Automatic updates are disabled. The public name is NanoDock-vostin; the settings folder is unchanged.
 >
 > **Known limitations**
 >

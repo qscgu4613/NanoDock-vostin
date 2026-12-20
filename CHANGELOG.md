@@ -6,13 +6,8 @@ All notable changes to **NanoDock (`rune-mac-shell`)** are documented in this fi
 
 ## [v0.2.4-1-vostin] - 2026-12-20
 
-Unofficial modified version of DimoADE/NanoDock v0.2.4 (NanoDock-vostin), GPL-3.0. See the top of README.md for the list of changes and known limitations.
+非官方修改版的第一个公开版本，完整改动见 README 开头。/ First public release of the unofficial modified build; see the top of the README for all changes.
 
-- Top bar, tray cards and panels use Liquid Glass that follows the background brightness; tray cards expand from their button.
-- Public name changed to NanoDock-vostin; internal identifiers are unchanged.
-- Update checks are disabled; the manual check only shows an explanation.
-
----
 ## [v0.2.4] - 2026-12-20
 
 # NanoDock v0.2.4 发布公告
