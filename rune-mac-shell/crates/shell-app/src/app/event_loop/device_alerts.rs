@@ -25,6 +25,14 @@ fn new_drives(previous: &mut Option<u32>, current: u32) -> u32 {
     previous.replace(current).map_or(0, |old| current & !old)
 }
 
+fn system_notification_sender(locale: shell_ui::UiLocale) -> &'static str {
+    match locale {
+        shell_ui::UiLocale::ZhCn => "系统通知",
+        shell_ui::UiLocale::ZhTw | shell_ui::UiLocale::ZhHk => "系統通知",
+        shell_ui::UiLocale::EnUs => "System Notification",
+    }
+}
+
 impl ConnectionAlerts {
     pub(super) fn update(
         &mut self,
@@ -43,11 +51,12 @@ impl ConnectionAlerts {
                 prefs.notifications && prefs.bluetooth_alert,
             )
         };
+        let sender = system_notification_sender(runtime.locale());
         let send = |source: &str, title: &str, body: String| {
             let event = WpnNotification {
                 id: allocate_tray_balloon_id(),
                 aumid: source.into(),
-                app_name: "NanoDock".into(),
+                app_name: sender.into(),
                 title: title.into(),
                 body,
                 arrival_time: shell_win32::current_windows_filetime(),
@@ -150,5 +159,16 @@ mod tests {
         assert_eq!(new_drives(&mut previous, 0b111), 0);
         assert_eq!(new_drives(&mut previous, 0b101), 0);
         assert_eq!(new_drives(&mut previous, 0b111), 0b010);
+    }
+
+    #[test]
+    fn system_notification_sender_is_localized_not_nanodock() {
+        assert_eq!(system_notification_sender(shell_ui::UiLocale::ZhCn), "系统通知");
+        assert_eq!(system_notification_sender(shell_ui::UiLocale::ZhTw), "系統通知");
+        assert_eq!(system_notification_sender(shell_ui::UiLocale::ZhHk), "系統通知");
+        assert_eq!(
+            system_notification_sender(shell_ui::UiLocale::EnUs),
+            "System Notification"
+        );
     }
 }

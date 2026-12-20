@@ -618,6 +618,34 @@ impl NanoSearchPreferences {
     }
 }
 
+/// Default behavior when opening a NanoDock built-in component window
+/// (Settings, NanoFiles, NanoMonitor, etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NanoWindowOpenBehavior {
+    /// Open a new window whenever the component is launched.
+    NewWindow,
+    /// Focus or restore an existing window of the component when available.
+    #[default]
+    PreferExisting,
+}
+
+impl NanoWindowOpenBehavior {
+    pub const fn to_choice_index(self) -> usize {
+        match self {
+            Self::NewWindow => 0,
+            Self::PreferExisting => 1,
+        }
+    }
+
+    pub const fn from_choice_index(index: u32) -> Self {
+        match index {
+            0 => Self::NewWindow,
+            _ => Self::PreferExisting,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -632,6 +660,7 @@ pub struct Preferences {
     pub refresh_rate: u32,
     pub protect_exit: bool,
     pub monitor: u32,
+    pub dock_all_displays: bool,
     pub hide_taskbar: bool,
     pub hide_desktop: bool,
     pub auto_widgets: bool,
@@ -663,6 +692,13 @@ pub struct Preferences {
     pub folders: bool,
     pub shortcut: bool,
     pub paging: u32,
+    /// Nano Start Menu browsing layout mode:
+    /// `0` = Grid (default 6-column tile grid), `1` = Category / Grouped cards, `2` = A–Z List.
+    #[serde(default)]
+    pub start_menu_view_mode: u32,
+    /// App IDs explicitly pinned to the Nano Start Menu top quick-launch bar.
+    #[serde(default)]
+    pub start_menu_pinned_ids: Vec<String>,
     pub intercept_win_start_menu: bool,
     /// `false` on fresh install so the first-launch component onboarding window opens once;
     /// legacy `settings.json` files without this key deserialize as `true` to avoid re-prompting.
@@ -717,6 +753,8 @@ pub struct Preferences {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub skipped_update_version: String,
+    #[serde(default)]
+    pub nano_window_open_behavior: NanoWindowOpenBehavior,
 }
 
 fn default_auto_check_updates() -> bool {
@@ -737,6 +775,7 @@ impl Default for Preferences {
             refresh_rate: 60,
             protect_exit: true,
             monitor: 0,
+            dock_all_displays: false,
             hide_taskbar: true,
             hide_desktop: false,
             auto_widgets: false,
@@ -762,6 +801,8 @@ impl Default for Preferences {
             folders: true,
             shortcut: true,
             paging: 0,
+            start_menu_view_mode: 0,
+            start_menu_pinned_ids: Vec::new(),
             intercept_win_start_menu: true,
             onboarding_completed: false,
             tray_height: 28,
@@ -807,6 +848,7 @@ impl Default for Preferences {
             app_manager: NanoAppManagerPreferences::default(),
             auto_check_updates: true,
             skipped_update_version: String::new(),
+            nano_window_open_behavior: NanoWindowOpenBehavior::PreferExisting,
         }
     }
 }

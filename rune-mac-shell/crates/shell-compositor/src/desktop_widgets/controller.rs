@@ -564,6 +564,7 @@ pub struct DesktopWidgetsSurfaceController {
     backdrop: Option<HostBackdropController>,
     visible: bool,
     reduce_transparency: bool,
+    last_blur_percent: u32,
     last_rect_px: Option<RectPx>,
 }
 
@@ -593,9 +594,10 @@ impl DesktopWidgetsSurfaceController {
             on_display_change,
         )?;
 
+        let initial_blur_percent = 24;
         let backdrop = match HostBackdropController::attach_with_style(
             hwnd,
-            BackdropStyle::clear_glass(),
+            BackdropStyle::dock_liquid_glass(initial_blur_percent),
         ) {
             Ok(mut bd) => {
                 let _ = bd.atomic_clear_and_hide();
@@ -621,6 +623,7 @@ impl DesktopWidgetsSurfaceController {
             backdrop,
             visible: false,
             reduce_transparency: false,
+            last_blur_percent: initial_blur_percent,
             last_rect_px: None,
         })
     }
@@ -744,6 +747,20 @@ impl DesktopWidgetsSurfaceController {
             }
         }
         Ok(needs_window_sync)
+    }
+
+    /// Synchronizes the DirectComposition `HostBackdrop` blur sigma with the Dock Liquid Glass
+    /// blur percentage (`blur_sigma = (blur_percent.min(100) * 0.4) * 0.5`).
+    pub fn sync_blur_percent(&mut self, blur_percent: u32) {
+        let clamped = blur_percent.min(100);
+        if self.last_blur_percent == clamped {
+            return;
+        }
+        self.last_blur_percent = clamped;
+        if let Some(bd) = self.backdrop.as_mut() {
+            let sigma = (clamped as f32 * 0.4) * 0.5;
+            let _ = bd.set_blur_sigma(sigma);
+        }
     }
 
     /// Hides the desktop widgets canvas (`SW_HIDE`) and clears hit regions + `HostBackdrop`.

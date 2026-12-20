@@ -140,10 +140,6 @@ impl DockCompositorState {
     }
 
     pub(crate) fn set_auto_hidden(&mut self, hidden: bool) {
-        self.set_auto_hidden_with_topmost(hidden, true);
-    }
-
-    pub(crate) fn set_auto_hidden_with_topmost(&mut self, hidden: bool, allow_topmost: bool) {
         self.auto_hidden = hidden;
         self.sync_vsync_hidden_flag();
         self.last_hit_rect_px = None;
@@ -163,7 +159,6 @@ impl DockCompositorState {
             }
         } else if self.hwnd != 0
             && !self.fullscreen_hidden
-            && allow_topmost
             && !self
                 .runtime
                 .as_ref()

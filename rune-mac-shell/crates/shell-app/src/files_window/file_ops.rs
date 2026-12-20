@@ -122,18 +122,20 @@ impl FilesWindowController {
                 }
             }
             FilesAction::StartInlineRename(_pane, raw_path) => {
-                let name = Path::new(raw_path)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                state.inline_rename_path = Some(raw_path.clone());
-                state.inline_rename_draft = name.clone();
-                state.inline_rename_edit = rune::TextEdit::new(name);
+                if state.inline_rename_path.as_deref() != Some(raw_path.as_str()) {
+                    let is_dir = Path::new(raw_path).is_dir();
+                    state.begin_inline_rename(raw_path.clone(), is_dir);
+                }
             }
             FilesAction::CommitInlineRename(pane, raw_path, new_name) => {
                 state.inline_rename_path = None;
                 let trimmed = new_name.trim();
+                let orig = Path::new(raw_path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
                 if !trimmed.is_empty()
+                    && trimmed != orig
                     && let Some(eng) = self.engine.as_mut()
                     && let Ok(target) = eng.rename_item(Path::new(raw_path), trimmed)
                 {

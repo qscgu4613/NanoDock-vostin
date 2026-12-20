@@ -108,12 +108,21 @@ fn spawn_window_on_ui(
     let spec = WindowSpec::from_app(format!("files-{id}"), app)
         .options(options)
         .on_created(move |window| {
+            let hwnd = crate::app::bootstrap::extract_win32_hwnd(&window).unwrap_or(0);
             if let Some(init) = init.take()
                 && let Ok(mut ctrl) = controller.lock()
             {
+                if ctrl.hwnd == 0 && hwnd != 0 {
+                    ctrl.hwnd = hwnd;
+                }
                 init(&mut ctrl, &Arc::downgrade(&controller));
             }
-            window.focus();
+            // Focus via clean Win32 activation (`SetForegroundWindow` + `AttachThreadInput`)
+            // rather than `window.focus()` (`winit::force_window_active`), avoiding synthetic
+            // `VK_LMENU | KEYEVENTF_EXTENDEDKEY` `SendInput` pulses right after `Win+E`.
+            if hwnd != 0 {
+                let _ = shell_win32::restore_window_preserve_others(hwnd);
+            }
         });
     rune::open_window(spec);
 }

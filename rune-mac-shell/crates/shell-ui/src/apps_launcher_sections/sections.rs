@@ -57,7 +57,7 @@ impl AppsLauncherItem {
     }
 }
 
-fn launcher_tile_icon(
+pub(super) fn launcher_tile_icon(
     item: &AppsLauncherItem,
     size_dip: f32,
     key_prefix: &str,
@@ -112,6 +112,17 @@ fn launcher_tile_icon(
 
 pub(super) fn build_search_bar(s: &AppsLauncherState, ctx: &LauncherThemeCtx) -> El {
     let caret_blue = accent_blue_for(ctx.dark);
+    let placeholder = if s.callbacks.on_start_search_sync.is_some() {
+        match s.locale {
+            crate::i18n::UiLocale::ZhCn => "搜索应用、文件、系统设置、命令或算式…",
+            crate::i18n::UiLocale::ZhTw | crate::i18n::UiLocale::ZhHk => {
+                "搜尋應用程式、檔案、系統設定、命令或算式…"
+            }
+            crate::i18n::UiLocale::EnUs => "Search apps, files, settings, commands…",
+        }
+    } else {
+        ctx.strings.apps_search_placeholder
+    };
     let search_input = text_input(&s.query, TextStyle::new(15.0, 460.0).lh(20.0))
         .key("apps-launcher-search-input")
         .label(ctx.strings.apps_launcher_title)
@@ -119,7 +130,7 @@ pub(super) fn build_search_bar(s: &AppsLauncherState, ctx: &LauncherThemeCtx) ->
         .grow(1.0)
         .color(ctx.primary)
         .caret(caret_blue, caret_blue.alpha(0.32))
-        .placeholder(ctx.strings.apps_search_placeholder, ctx.muted)
+        .placeholder(placeholder, ctx.muted)
         .on_edit(|state: &mut AppsLauncherState| &mut state.query)
         .on_input_key(
             |state: &mut AppsLauncherState, ev: &KeyEvent, tx: &mut Tx| match ev.key {
@@ -143,8 +154,17 @@ pub(super) fn build_search_bar(s: &AppsLauncherState, ctx: &LauncherThemeCtx) ->
                     reveal_selected_row(state, tx);
                     true
                 }
+                Key::Tab if state.is_start_search_active() => {
+                    state.cycle_start_search_scope();
+                    true
+                }
                 Key::Escape => {
-                    if state.power_menu_open
+                    if !state.query.text.is_empty() && state.is_start_search_active() {
+                        state.set_query("");
+                    } else if state.expanded_category_group.is_some() {
+                        state.close_category_group();
+                        tx.wake_after(std::time::Duration::ZERO);
+                    } else if state.power_menu_open
                         || state.context_menu_app_id.is_some()
                         || state.toolbar_menu_open
                     {
@@ -168,30 +188,52 @@ pub(super) fn build_search_bar(s: &AppsLauncherState, ctx: &LauncherThemeCtx) ->
             state.activate_selected();
         });
 
-    row()
-        .key("apps-launcher-search-bar")
-        .w_full()
-        .h(APPS_LAUNCHER_SEARCH_HEIGHT_DIP)
-        .pl(12.0)
-        .pr(6.0)
-        .gap(8.0)
-        .center_y()
-        .radius(APPS_LAUNCHER_INNER_RADIUS_DIP)
-        .continuous_corners()
-        .fill(ctx.card_well)
-        .border(1.0, ctx.card_border)
-        .child(icon(&MacIcon::SEARCH, 16.0).color(ctx.secondary))
-        .child(search_input)
-        .children(s.show_shortcut.then(|| {
+    let mut capsule = crate::apps_launcher_classic::launchpad_glass(
+        row()
+            .key("apps-launcher-search-bar")
+            .w_full()
+            .h(APPS_LAUNCHER_SEARCH_HEIGHT_DIP)
+            .radius(APPS_LAUNCHER_INNER_RADIUS_DIP)
+            .continuous_corners(),
+        s,
+        ctx.scale,
+        crate::apps_launcher_classic::LaunchpadGlassRole::SearchBar,
+    )
+    .center_y()
+    .gap(8.0)
+    .pl(14.0)
+    .pr(7.0)
+    .child(icon(&MacIcon::SEARCH, 16.0).color(ctx.secondary))
+    .child(search_input);
+
+    if !s.query.text.is_empty() {
+        let clear_btn = el()
+            .key("apps-launcher-search-clear-btn")
+            .role("button")
+            .label("Clear")
+            .size(22.0, 22.0)
+            .radius(11.0)
+            .center()
+            .hover(ctx.hover_bg)
+            .hit()
+            .on_press(|state: &mut AppsLauncherState| {
+                state.set_query("");
+            })
+            .child(icon(&MacIcon::XMARK_CIRCLE_FILL, 14.0).color(ctx.muted));
+        capsule = capsule.child(clear_btn);
+    } else if s.show_shortcut {
+        capsule = capsule.child(
             text("Win")
                 .font(TextStyle::new(11.0, 470.0))
-                .color(ctx.muted)
-        }))
-        .child(super::menus::build_dots_menu_button(
-            ctx.dark,
-            s.toolbar_menu_open,
-            s.locale,
-        ))
+                .color(ctx.secondary),
+        );
+    }
+
+    capsule.child(super::menus::build_dots_menu_button(
+        ctx.dark,
+        s.toolbar_menu_open,
+        s.locale,
+    ))
 }
 
 pub(super) fn build_category_chips_row(s: &AppsLauncherState, ctx: &LauncherThemeCtx) -> El {
@@ -334,24 +376,29 @@ pub(super) fn build_grid_section_header(
         } else {
             s.selected_category.label(s.locale)
         };
-    row()
+    let mut hdr = row()
         .key("apps-launcher-grid-header")
         .w_full()
         .h(APPS_LAUNCHER_SECTION_HEADER_HEIGHT_DIP)
         .px(2.0)
+        .gap(8.0)
         .center_y()
         .child(
             text(grid_title)
                 .font(TextStyle::new(11.0, 620.0))
                 .color(ctx.muted),
         )
-        .child(spacer())
         .child(
             text(visible_len.to_string())
                 .key("apps-launcher-grid-count")
                 .font(TextStyle::new(11.0, 560.0).features("'tnum' 1"))
                 .color(ctx.muted),
         )
+        .child(spacer());
+    if s.query.text.trim().is_empty() {
+        hdr = hdr.child(super::start_views::build_view_mode_switcher(s, ctx));
+    }
+    hdr
 }
 
 fn build_grid_tile(

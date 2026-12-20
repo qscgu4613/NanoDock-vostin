@@ -231,7 +231,8 @@ fn fsm_transitions_cover_swap_shift_drag_minimize_crossmon_wallpaper_and_dock() 
     let g_a = ws1.sidebar_lru[1];
     assert!(ws1.groups[&g_active].contains_hwnd(3));
 
-    // 1. In-place slot swap on slot 1 (`appA`): `appC` must occupy exact slot 1 while slot 0 stays `appB`!
+    // 1. macOS strict MRU push-to-top on slot 1 (`appA`): incoming flies from slot 1 while
+    //    outgoing `appC` moves to top slot 0 and `appB` slides down to slot 1!
     let effects = eng.click_sidebar_slot("MON1", 1, false);
     assert!(effects.iter().any(|e| matches!(
         e,
@@ -239,11 +240,11 @@ fn fsm_transitions_cover_swap_shift_drag_minimize_crossmon_wallpaper_and_dock() 
     )));
     let ws1 = &eng.workspaces["MON1"];
     assert_eq!(ws1.active_stage, Some(g_a));
-    assert_eq!(ws1.sidebar_lru[0], g_b);
-    assert_eq!(ws1.sidebar_lru[1], g_active);
+    assert_eq!(ws1.sidebar_lru[0], g_active);
+    assert_eq!(ws1.sidebar_lru[1], g_b);
 
-    // 2. Shift+Click merges `appB` (slot 0) directly into `active_stage` (`appA + appB`).
-    let _ = eng.click_sidebar_slot("MON1", 0, true);
+    // 2. Shift+Click merges `appB` (slot 1) directly into `active_stage` (`appA + appB`).
+    let _ = eng.click_sidebar_slot("MON1", 1, true);
     let active_id = eng.workspaces["MON1"].active_stage.unwrap();
     let active_wins = &eng.workspaces["MON1"].groups[&active_id].windows;
     assert!(active_wins.contains(&1) && active_wins.contains(&2));
@@ -354,7 +355,7 @@ fn sidebar_window_bounds_never_overlap_menubar_dock_or_center_and_hides_when_emp
     let center_window = Rect2D::from_xywh(240.0, 60.0, 1440.0, 900.0);
     assert!(!expanded.rect_dip.intersects(center_window));
 
-    // 3. Occluded auto-hide -> 14x160 DIP glass wake strip.
+    // 3. Occluded auto-hide -> 14 DIP full-height safe edge wake strip (never overlaps menubar/dock).
     let wake = compute_sidebar_window_bounds_dip(
         mon,
         menubar_bottom,
@@ -365,7 +366,8 @@ fn sidebar_window_bounds_never_overlap_menubar_dock_or_center_and_hides_when_emp
     );
     assert_eq!(wake.mode, SidebarWindowMode::WakeStrip);
     assert!((wake.rect_dip.width() - STAGE_SIDEBAR_WAKE_STRIP_WIDTH_DIP).abs() < 1e-4);
-    assert!((wake.rect_dip.height() - STAGE_SIDEBAR_WAKE_STRIP_HEIGHT_DIP).abs() < 1e-4);
+    assert!(wake.rect_dip.height() >= STAGE_SIDEBAR_WAKE_STRIP_HEIGHT_DIP);
+    assert!(wake.rect_dip.top >= menubar_bottom && wake.rect_dip.bottom <= dock_top);
     assert!((wake.rect_dip.right - 1920.0).abs() < 1e-4);
 }
 
@@ -789,9 +791,9 @@ fn spring_target_deadzone_prevents_subpixel_idle_spin() {
 }
 
 #[test]
-fn config_defaults_to_strip_apple_and_decodes_legacy_json() {
+fn config_defaults_to_native_apple_and_decodes_legacy_json() {
     let def = StageManagerConfig::default();
-    assert_eq!(def.anim_mode, StageAnimMode::Strip);
+    assert_eq!(def.anim_mode, StageAnimMode::Native);
     assert_eq!(def.spring_preset, StageSpringPreset::Apple);
     assert!(def.show_recent_apps_sidebar);
     assert_eq!(StageSpringPreset::Apple.stiffness_and_zeta(), (400.0, 0.90));
@@ -802,7 +804,7 @@ fn config_defaults_to_strip_apple_and_decodes_legacy_json() {
     let parsed: StageManagerConfig = serde_json::from_str(legacy_json).expect("legacy json");
     assert!(parsed.enabled);
     assert!(!parsed.show_recent_apps_sidebar);
-    assert_eq!(parsed.anim_mode, StageAnimMode::Strip);
+    assert_eq!(parsed.anim_mode, StageAnimMode::Native);
     assert_eq!(parsed.spring_preset, StageSpringPreset::Apple);
 }
 
@@ -1356,5 +1358,66 @@ fn opening_new_window_b_while_a_is_active_opens_b_directly_and_flies_a_to_sideba
         StageEffect::BeginFlightTransition { incoming_hwnds, outgoing_hwnds, .. }
             if incoming_hwnds.is_empty() && outgoing_hwnds == &vec![10]
     )));
+    assert!(eng.is_disjoint_invariant_valid("MON1"));
+}
+
+#[test]
+fn macos_alignment_zorder_seed_dock_cycle_bg_show_empty_wallpaper_interrupt_and_drop_pos() {
+    let r = Rect2D::from_xywh(200.0, 100.0, 800.0, 600.0);
+    let mut eng = StageManagerEngine::new(StageManagerConfig {
+        enabled: true,
+        group_same_app_windows_together: false,
+        ..Default::default()
+    });
+    // #3 Z-order seeding keeps foreground_hwnd (20) on active_stage and orders sidebar front-to-back [10, 30].
+    eng.seed_initial_windows(
+        vec![
+            win_rec(10, "MON1", "code", r),
+            win_rec(20, "MON1", "code", r),
+            win_rec(30, "MON1", "code", r),
+        ],
+        Some(20),
+    );
+    let ws = &eng.workspaces["MON1"];
+    assert_eq!(ws.groups[&ws.active_stage.unwrap()].windows, vec![20]);
+    assert_eq!(ws.groups[&ws.sidebar_lru[0]].windows, vec![10]);
+    assert_eq!(ws.groups[&ws.sidebar_lru[1]].windows, vec![30]);
+
+    // #4 Clicking active app's Dock icon rotates round-robin through all 3 windows (20 -> 30 -> 10 -> 20).
+    let _ = eng.on_dock_app_click("MON1", "code", false);
+    assert_eq!(eng.workspaces["MON1"].groups[&eng.workspaces["MON1"].active_stage.unwrap()].windows, vec![30]);
+    let _ = eng.on_dock_app_click("MON1", "code", false);
+    assert_eq!(eng.workspaces["MON1"].groups[&eng.workspaces["MON1"].active_stage.unwrap()].windows, vec![10]);
+    let _ = eng.on_dock_app_click("MON1", "code", false);
+    assert_eq!(eng.workspaces["MON1"].groups[&eng.workspaces["MON1"].active_stage.unwrap()].windows, vec![20]);
+
+    // #10 Non-foreground WinShow (SW_SHOWNOACTIVATE) tucks cleanly into sidebar without evicting active stage.
+    let bg_eff = eng.upsert_window_with_focus(win_rec(40, "MON1", "updater", r), false);
+    assert!(bg_eff.iter().any(|e| matches!(e, StageEffect::CloakWindowGroup { hwnds, .. } if hwnds == &vec![40])));
+    assert_eq!(eng.workspaces["MON1"].groups[&eng.workspaces["MON1"].active_stage.unwrap()].windows, vec![20]);
+
+    // #9 Interruptible transition: after 120ms guard (or immediately for uncloaked window), external FG switches cleanly.
+    eng.mark_transition_started("MON1", 1_000);
+    assert!(eng.on_external_foreground_with_cloak_hint(10, 1_050, true).is_empty());
+    let intr = eng.on_external_foreground_with_cloak_hint(10, 1_130, true);
+    assert!(intr.iter().any(|e| matches!(e, StageEffect::ShowWindowGroup { focus_hwnd: Some(10), .. })));
+
+    // #12 Dragging a sidebar card out to desktop drop position moves the window near drop point clamped to work area.
+    let work = Rect2D::from_xywh(0.0, 32.0, 1920.0, 1000.0);
+    let drop_eff = eng.drag_sidebar_window_out_to_desktop_at("MON1", 0, None, Some((1400.0, 500.0)), Some(work));
+    assert!(drop_eff.iter().any(|e| matches!(
+        e,
+        StageEffect::RestorePreDragBounds { rect_dip, .. }
+            if rect_dip.left >= 900.0 && rect_dip.right <= work.right && rect_dip.bottom <= work.bottom
+    )));
+
+    // #6B + #8 Minimize last active window -> empty desktop (no auto-pop); clicking blank wallpaper stays empty!
+    let active_wins = eng.workspaces["MON1"].groups[&eng.workspaces["MON1"].active_stage.unwrap()].windows.clone();
+    for (i, h) in active_wins.into_iter().enumerate() {
+        let _ = eng.on_minimize_started(h, 2_000 + i as u64 * 10);
+    }
+    assert_eq!(eng.workspaces["MON1"].active_stage, None);
+    assert!(eng.on_desktop_wallpaper_click("MON1", 0.0).is_empty());
+    assert_eq!(eng.workspaces["MON1"].active_stage, None);
     assert!(eng.is_disjoint_invariant_valid("MON1"));
 }

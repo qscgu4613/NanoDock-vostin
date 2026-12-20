@@ -3,6 +3,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITORINFO, MONITOR_DEFAULTTONEAREST, MonitorFromPoint, MonitorFromRect,
 };
@@ -11,9 +12,11 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, GetAncestor, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, IsZoomed, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
+    EnumWindows, GA_ROOT, GWL_EXSTYLE, GWL_STYLE, GW_OWNER, GetAncestor,
+    GetLayeredWindowAttributes, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, WS_CAPTION, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_THICKFRAME,
     WindowFromPoint,
 };
 use windows::core::BOOL;
@@ -233,6 +236,114 @@ pub(in crate::tray) fn query_monitor_bounds_near(pt: (i32, i32)) -> RECT {
     }
 }
 
+/// Returns `true` for a compact frameless Electron / Chromium / CEF tray menu window
+/// (e.g. NTQQ `Chrome_WidgetWin_1` built with `new BrowserWindow({ frame: false, skipTaskbar:
+/// true, alwaysOnTop: true })`).
+///
+/// On Windows, Electron implements `skipTaskbar: true` via `ITaskbarList::DeleteTab` (without
+/// setting `WS_EX_TOOLWINDOW`) and often retains `WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX |
+/// WS_MAXIMIZEBOX` (or omits `WS_POPUP`) so Windows 11 DWM draws rounded corners and shadows while
+/// `WM_NCCALCSIZE` removes the visual frame. Requiring both compact popup bounds AND an explicit
+/// popup/overlay extended style (`WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`) prevents
+/// normal Electron main or login windows from ever matching.
+#[inline]
+pub(crate) fn is_compact_electron_or_cef_tray_popup(
+    class_name: &str,
+    ex_style: u32,
+    width: i32,
+    height: i32,
+    monitor_w: i32,
+    monitor_h: i32,
+) -> bool {
+    if width < 20 || height < 16 {
+        return false;
+    }
+    let lower = class_name.trim().to_ascii_lowercase();
+    let is_chromium_widget = lower.starts_with("chrome_widgetwin_") || lower.contains("cef");
+    if !is_chromium_widget {
+        return false;
+    }
+    let has_overlay_ex_style =
+        (ex_style & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0)) != 0;
+    has_overlay_ex_style
+        && width <= ((monitor_w * 30) / 100).max(460)
+        && height <= ((monitor_h * 60) / 100).max(620)
+}
+
+/// Returns `true` when a newly shown, non-maximized compact window from the clicked tray app's
+/// process tree spawned clipped offscreen **above** the top edge of its monitor (`rect.top <
+/// monitor.top - 12` while still peeking near the top edge). That geometry only happens when a
+/// tray app assumes a bottom taskbar and computes `y = cursor_y - popup_height < 0` (regardless of
+/// UI framework or Win32 style flags).
+#[inline]
+pub(crate) fn is_offscreen_above_monitor_tray_popup(
+    class_name: &str,
+    is_maximized: bool,
+    rect: ScreenRectPx,
+    monitor: RECT,
+) -> bool {
+    if is_maximized || rect.is_empty() {
+        return false;
+    }
+    let lower = class_name.trim().to_ascii_lowercase();
+    if is_plumbing_window_class(&lower) {
+        return false;
+    }
+    let width = rect.right.saturating_sub(rect.left);
+    let height = rect.bottom.saturating_sub(rect.top);
+    let mon_w = monitor.right.saturating_sub(monitor.left).max(1);
+    let mon_h = monitor.bottom.saturating_sub(monitor.top).max(1);
+    let max_popup_w = ((mon_w * 3) / 5).max(560);
+    let max_popup_h = (mon_h - 48).max(240);
+    width >= 20
+        && height >= 16
+        && width <= max_popup_w
+        && height <= max_popup_h
+        && rect.top < monitor.top - 12
+        && rect.bottom > monitor.top - 400
+}
+
+/// Shared visibility predicate for both `snapshot_tray_visible_hwnds_with_pids` and
+/// `enumerate_live_tray_popups_filtered` so a DWM-cloaked, `opacity: 0`, tiny (`< 16x16`), or
+/// far-offscreen-parked (`(-32000, -32000)`) recycled window neither poisons `baseline_visible`
+/// nor triggers false popup detection until the app actually shows/moves it onscreen.
+fn is_hwnd_effectively_hidden_or_parked(hwnd: HWND, rc: &RECT, ex_style: u32) -> bool {
+    let w = rc.right.saturating_sub(rc.left);
+    let h = rc.bottom.saturating_sub(rc.top);
+    if w < 16 || h < 16 {
+        return true;
+    }
+    if rc.right <= -4000 || rc.bottom <= -4000 || rc.left >= 16000 || rc.top >= 16000 {
+        return true;
+    }
+    let mut cloaked: u32 = 0;
+    let is_cloaked = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut c_void,
+            size_of::<u32>() as u32,
+        )
+    }
+    .is_ok()
+        && cloaked != 0;
+    if is_cloaked {
+        return true;
+    }
+    if (ex_style & WS_EX_LAYERED.0) != 0 {
+        let mut alpha: u8 = 255;
+        let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+        if unsafe { GetLayeredWindowAttributes(hwnd, None, Some(&mut alpha), Some(&mut flags)) }
+            .is_ok()
+            && (flags.0 & LWA_ALPHA.0) != 0
+            && alpha == 0
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Pure geometric & style check classifying whether a visible top-level window belonging to a tray
 /// app's process tree is a transient context menu or custom hover flyout (rather than a normal
 /// main application window).
@@ -256,6 +367,10 @@ pub(crate) fn is_tray_popup_or_flyout_candidate(
     let lower = class_name.trim().to_ascii_lowercase();
     if is_plumbing_window_class(&lower) {
         return false;
+    }
+    if is_compact_electron_or_cef_tray_popup(class_name, ex_style, width, height, monitor_w, monitor_h)
+    {
+        return true;
     }
     let max_popup_w = ((monitor_w * 3) / 5).max(560);
     let max_popup_h = (monitor_h - 24).max(900);
@@ -375,6 +490,14 @@ pub(in crate::tray) fn snapshot_tray_visible_hwnds_with_pids(tree_pids: &HashSet
         }
         if ctx.pids.contains(&pid) {
             if cls != "#32768" {
+                let mut rc = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
+                    return BOOL(1);
+                }
+                let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+                if is_hwnd_effectively_hidden_or_parked(hwnd, &rc, ex_style) {
+                    return BOOL(1);
+                }
                 ctx.out.insert(raw);
             }
         } else if cls == "#32768" {
@@ -443,25 +566,40 @@ pub(in crate::tray) fn enumerate_live_tray_popups_filtered(
         if unsafe { GetWindowRect(hwnd, &mut rc) }.is_err() {
             return BOOL(1);
         }
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        if !is_win32_menu && is_hwnd_effectively_hidden_or_parked(hwnd, &rc, ex_style) {
+            return BOOL(1);
+        }
         let w = rc.right - rc.left;
         let h = rc.bottom - rc.top;
+        let popup_rect = ScreenRectPx::new(rc.left, rc.top, rc.right, rc.bottom);
         let mon = query_monitor_bounds_near(((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2));
+        let mon_w = mon.right - mon.left;
+        let mon_h = mon.bottom - mon.top;
         let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
-        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        let is_maximized = unsafe { IsZoomed(hwnd) }.as_bool();
         let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
             .map(|o| !o.0.is_null())
             .unwrap_or(false);
-        if is_tray_popup_or_flyout_candidate(
-            &cls,
-            style,
-            ex_style,
-            has_owner,
-            w,
-            h,
-            mon.right - mon.left,
-            mon.bottom - mon.top,
-        ) {
+        let is_electron_tray_popup =
+            is_compact_electron_or_cef_tray_popup(&cls, ex_style, w, h, mon_w, mon_h);
+        let is_offscreen_top_popup =
+            is_offscreen_above_monitor_tray_popup(&cls, is_maximized, popup_rect, mon);
+        if is_offscreen_top_popup
+            || is_tray_popup_or_flyout_candidate(
+                &cls,
+                style,
+                ex_style,
+                has_owner,
+                w,
+                h,
+                mon_w,
+                mon_h,
+            )
+        {
             let is_app_window = !is_win32_menu
+                && !is_electron_tray_popup
+                && !is_offscreen_top_popup
                 && is_taskbar_eligible_window(&WindowFilterInput {
                     is_visible: true,
                     has_owner,
@@ -473,7 +611,7 @@ pub(in crate::tray) fn enumerate_live_tray_popups_filtered(
             ctx.out.push(LiveTrayPopupWindow {
                 hwnd: raw,
                 pid,
-                rect: ScreenRectPx::new(rc.left, rc.top, rc.right, rc.bottom),
+                rect: popup_rect,
                 ex_style,
                 is_win32_menu,
                 is_app_window,

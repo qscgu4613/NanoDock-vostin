@@ -234,14 +234,186 @@ impl<'a> CalcParser<'a> {
     }
 }
 
+fn format_clean_number(mut value: f64) -> String {
+    if value.abs() < 1e-12 {
+        value = 0.0;
+    }
+    let rounded = value.round();
+    if (value - rounded).abs() < 1e-9 && rounded.abs() < 9e15 {
+        format!("{}", rounded as i64)
+    } else {
+        let formatted = format!("{value:.6}");
+        formatted
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    }
+}
+
+fn parse_numeric_or_radix(raw: &str) -> Option<(f64, Option<i64>)> {
+    let s = raw.trim().replace('_', "");
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))
+        && !hex.is_empty()
+        && let Ok(v) = i64::from_str_radix(hex, 16)
+    {
+        return Some((v as f64, Some(v)));
+    }
+    if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B"))
+        && !bin.is_empty()
+        && let Ok(v) = i64::from_str_radix(bin, 2)
+    {
+        return Some((v as f64, Some(v)));
+    }
+    let f: f64 = s.parse().ok()?;
+    if !f.is_finite() {
+        return None;
+    }
+    let int_opt = if (f - f.round()).abs() < 1e-9 && f.abs() < 9e15 {
+        Some(f.round() as i64)
+    } else {
+        None
+    };
+    Some((f, int_opt))
+}
+
+fn split_number_and_unit(raw: &str) -> Option<(f64, &str)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut split_idx = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        if ch.is_ascii_digit() || ch == '.' || (idx == 0 && (ch == '-' || ch == '+')) {
+            split_idx = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if split_idx == 0 {
+        return None;
+    }
+    let num: f64 = trimmed[..split_idx].parse().ok()?;
+    if !num.is_finite() {
+        return None;
+    }
+    let unit = trimmed[split_idx..].trim();
+    (!unit.is_empty()).then_some((num, unit))
+}
+
+fn convert_data_unit(val: f64, from: &str, to: &str) -> Option<String> {
+    let factor = |u: &str| -> Option<(f64, &'static str)> {
+        match u {
+            "b" | "byte" | "bytes" => Some((1.0, "B")),
+            "kb" | "kib" => Some((1024.0, "KB")),
+            "mb" | "mib" => Some((1024.0_f64.powi(2), "MB")),
+            "gb" | "gib" => Some((1024.0_f64.powi(3), "GB")),
+            "tb" | "tib" => Some((1024.0_f64.powi(4), "TB")),
+            _ => None,
+        }
+    };
+    let (f_from, _) = factor(from)?;
+    let (f_to, label) = factor(to)?;
+    Some(format!("{} {label}", format_clean_number(val * f_from / f_to)))
+}
+
+fn convert_length_unit(val: f64, from: &str, to: &str) -> Option<String> {
+    let factor = |u: &str| -> Option<(f64, &'static str)> {
+        match u {
+            "mm" => Some((0.001, "mm")),
+            "cm" => Some((0.01, "cm")),
+            "m" => Some((1.0, "m")),
+            "km" => Some((1000.0, "km")),
+            "in" | "inch" | "inches" => Some((0.0254, "in")),
+            "ft" | "foot" | "feet" => Some((0.3048, "ft")),
+            "mi" | "mile" | "miles" => Some((1609.344, "mi")),
+            _ => None,
+        }
+    };
+    let (f_from, _) = factor(from)?;
+    let (f_to, label) = factor(to)?;
+    Some(format!("{} {label}", format_clean_number(val * f_from / f_to)))
+}
+
+fn convert_weight_unit(val: f64, from: &str, to: &str) -> Option<String> {
+    let factor = |u: &str| -> Option<(f64, &'static str)> {
+        match u {
+            "g" => Some((1.0, "g")),
+            "kg" => Some((1000.0, "kg")),
+            "oz" => Some((28.349523125, "oz")),
+            "lb" | "lbs" => Some((453.59237, "lb")),
+            _ => None,
+        }
+    };
+    let (f_from, _) = factor(from)?;
+    let (f_to, label) = factor(to)?;
+    Some(format!("{} {label}", format_clean_number(val * f_from / f_to)))
+}
+
+fn convert_temp_unit(val: f64, from: &str, to: &str) -> Option<String> {
+    let c = match from {
+        "c" | "°c" | "celsius" => val,
+        "f" | "°f" | "fahrenheit" => (val - 32.0) * 5.0 / 9.0,
+        "k" | "kelvin" => val - 273.15,
+        _ => return None,
+    };
+    let (out, label) = match to {
+        "c" | "°c" | "celsius" => (c, "°C"),
+        "f" | "°f" | "fahrenheit" => (c * 9.0 / 5.0 + 32.0, "°F"),
+        "k" | "kelvin" => (c + 273.15, "K"),
+        _ => return None,
+    };
+    Some(format!("{} {label}", format_clean_number(out)))
+}
+
+fn evaluate_quick_conversion(trimmed: &str) -> Option<String> {
+    let lower = trimmed.to_ascii_lowercase();
+    // Standalone hex (`0xff`) or binary (`0b1010`) literal -> decimal.
+    if (lower.starts_with("0x") || lower.starts_with("0b"))
+        && !lower.contains(' ')
+        && let Some((_, Some(iv))) = parse_numeric_or_radix(&lower)
+    {
+        return Some(iv.to_string());
+    }
+    let (lhs, rhs) = lower
+        .split_once(" to ")
+        .or_else(|| lower.split_once(" in "))
+        .or_else(|| lower.split_once("->"))?;
+    let lhs = lhs.trim();
+    let rhs = rhs.trim();
+    if lhs.is_empty() || rhs.is_empty() {
+        return None;
+    }
+    // Base conversions (`255 to hex`, `0xff to bin`, `0b1010 to dec`).
+    if matches!(rhs, "hex" | "bin" | "oct" | "dec")
+        && let Some((_, Some(iv))) = parse_numeric_or_radix(lhs)
+    {
+        return Some(match rhs {
+            "hex" => format!("0x{iv:X}"),
+            "bin" => format!("0b{iv:b}"),
+            "oct" => format!("0o{iv:o}"),
+            _ => iv.to_string(),
+        });
+    }
+    let (val, from_unit) = split_number_and_unit(lhs)?;
+    convert_data_unit(val, from_unit, rhs)
+        .or_else(|| convert_length_unit(val, from_unit, rhs))
+        .or_else(|| convert_weight_unit(val, from_unit, rhs))
+        .or_else(|| convert_temp_unit(val, from_unit, rhs))
+}
+
 /// Evaluates a safe arithmetic expression (`+ - * / % ^`, unary `-`, parentheses, decimals)
-/// and formats the result cleanly (e.g. `"128 * 4.5"` -> `Some("576")`).
+/// or unit/base conversion (`16gb to mb`, `0xff`, `255 to hex`, `100c to f`) and formats the
+/// result cleanly (e.g. `"128 * 4.5"` -> `Some("576")`).
 ///
-/// Requires at least one binary operator so plain numbers like `"2026"` don't trigger noise.
+/// Requires at least one binary operator (or explicit conversion) so plain numbers like `"2026"`
+/// don't trigger noise.
 pub fn evaluate_calculator(expr: &str) -> Option<String> {
     let trimmed = expr.trim();
     if trimmed.is_empty() {
         return None;
+    }
+    if let Some(conv) = evaluate_quick_conversion(trimmed) {
+        return Some(conv);
     }
     let tokens = tokenize_calc(trimmed)?;
     let mut parser = CalcParser {

@@ -146,6 +146,7 @@ pub fn build_grid_view(
         .no_window_drag()
         .click_slop(4.0)
         .on_press(move |st: &mut NanoFilesState, tx: &mut Tx| {
+            st.finish_inline_rename(pane_idx);
             let mods = tx.mods();
             if !(mods.ctrl || mods.cmd || mods.shift) {
                 clear_pane_selection(st, pane_idx);
@@ -232,33 +233,46 @@ fn build_grid_tile(
             theme,
         ));
 
-    let label_pill = row()
-        .max_w(GRID_TILE_W_DIP - 8.0)
-        .px(6.0)
-        .py(2.0)
-        .radius(5.0)
-        .center()
-        .fill(if active_selection {
-            colors.row_selected_bg
-        } else if is_selected {
-            colors.row_selected_inactive_bg
-        } else {
-            Color::TRANSPARENT
-        })
-        .child(
-            text(&entry.display_name)
-                .font(TextStyle::new(
-                    11.5,
-                    if is_selected { 550.0 } else { 450.0 },
-                ))
-                .color(if active_selection {
-                    Color::WHITE
-                } else {
-                    palette.label_primary
-                })
-                .max_lines(2)
-                .truncate(),
-        );
+    let is_renaming = state.inline_rename_path.as_deref() == Some(entry.path.as_str());
+    let label_pill = if is_renaming {
+        row()
+            .w(GRID_TILE_W_DIP - 8.0)
+            .child(super::content_list::build_inline_rename_input(
+                state,
+                pane_idx,
+                &entry.path,
+                theme,
+                colors,
+            ))
+    } else {
+        row()
+            .max_w(GRID_TILE_W_DIP - 8.0)
+            .px(6.0)
+            .py(2.0)
+            .radius(5.0)
+            .center()
+            .fill(if active_selection {
+                colors.row_selected_bg
+            } else if is_selected {
+                colors.row_selected_inactive_bg
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(
+                text(&entry.display_name)
+                    .font(TextStyle::new(
+                        11.5,
+                        if is_selected { 550.0 } else { 450.0 },
+                    ))
+                    .color(if active_selection {
+                        Color::WHITE
+                    } else {
+                        palette.label_primary
+                    })
+                    .max_lines(2)
+                    .truncate(),
+            )
+    };
 
     let open_path = entry.path.clone();
     let ctx_path = entry.path.clone();
@@ -294,6 +308,7 @@ fn build_grid_tile(
         drag_is_dir,
     )
         .on_press(move |st: &mut NanoFilesState, tx: &mut Tx| {
+            st.finish_inline_rename(pane_idx);
             st.dismiss_popups();
             st.active_pane = pane_idx;
             let mods = tx.mods();
@@ -305,6 +320,10 @@ fn build_grid_tile(
             });
         })
         .on_double_press(move |st: &mut NanoFilesState, _tx: &mut Tx| {
+            if st.inline_rename_path.as_deref() == Some(open_path.as_str()) {
+                return;
+            }
+            st.finish_inline_rename(pane_idx);
             st.dismiss_popups();
             st.active_pane = pane_idx;
             st.dispatch(FilesAction::OpenEntry(pane_idx, open_path.clone()));

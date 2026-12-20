@@ -326,16 +326,12 @@ impl ArchiveWindowController {
 
     pub fn show_archive_window(&mut self) {
         self.archive_open = true;
-        self.archive_handle.open();
-        self.archive_handle.show();
-        self.archive_handle.focus();
+        crate::app::standalone::present_window_handle(&self.archive_handle, self.archive_hwnd);
     }
 
     pub fn show_wizard_window(&mut self) {
         self.wizard_open = true;
-        self.wizard_handle.open();
-        self.wizard_handle.show();
-        self.wizard_handle.focus();
+        crate::app::standalone::present_window_handle(&self.wizard_handle, self.wizard_hwnd);
     }
 
     pub fn hide_wizard_window(&mut self) {

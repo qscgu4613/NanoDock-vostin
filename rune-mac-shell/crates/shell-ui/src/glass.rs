@@ -44,36 +44,10 @@ pub fn veil(luma: f32) -> Color {
     srgb_rgba(mix(20.0, 22.0), mix(25.0, 33.0), mix(42.0, 72.0), veil_alpha(luma))
 }
 
-/// Thin light edge, brightest where light enters (top left) and leaves (bottom right).
-/// `near` is how far that light reaches along the diagonal.
-fn rim(radius: f32, near: f32) -> El {
-    el().absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .radius(radius)
-        .box_shadow(Shadow {
-            x: 0.0,
-            y: 0.0,
-            blur: 0.0,
-            spread: 1.1,
-            color: Color::WHITE,
-            inset: true,
-        })
-        .mask_linear(
-            0.75 * PI,
-            [(0.0, 0.8), (near, 0.25), (0.5, 0.13), (1.0 - near, 0.18), (1.0, 0.55)],
-        )
-        .inert()
-}
-
-/// Reach of the light on the long capsules of the bar and on the cards of a panel.
-const NEAR_CAPSULE: f32 = 0.2;
-const NEAR_CARD: f32 = 0.34;
-
-/// Turns `base` into a pane of clear glass. `base` must not scroll: the light edge is a child.
+/// Turns `base` into a pane of clear glass.
 #[must_use]
 pub fn pane(base: El, radius: f32) -> El {
-    surface(base, radius, NEAR_CARD)
+    surface(base, radius)
         .box_shadow(Shadow {
             x: 0.0,
             y: 5.0,
@@ -88,24 +62,24 @@ pub fn pane(base: El, radius: f32) -> El {
 /// Same pane without an outer shadow, for surfaces cut out by a window region.
 #[must_use]
 pub fn flat_pane(base: El, radius: f32) -> El {
-    surface(base, radius, NEAR_CAPSULE)
+    surface(base, radius)
 }
 
-fn surface(base: El, radius: f32, near: f32) -> El {
-    base.radius(radius)
-        .linear_gradient(
-            160.0 / 180.0 * PI,
-            [(0.0, ink(0.16)), (0.55, ink(0.06)), (1.0, ink(0.105))],
-        )
-        .box_shadow(Shadow {
-            x: 0.0,
-            y: 1.0,
-            blur: 10.0,
-            spread: 0.0,
-            color: ink(0.10),
-            inset: true,
-        })
-        .child(rim(radius, near).key("glass-rim"))
+/// The Dock's liquid glass (refracting edge, directional light), without its grey fills: the veil
+/// of the caller alone keeps the white lettering readable.
+fn liquid_spec() -> macos_optical::LiquidGlassSpec {
+    let mut spec = crate::surface_material::base_liquid_glass_spec(true, true, 0);
+    spec.base_fills = Default::default();
+    if let Some(physical) = &mut spec.physical {
+        physical.tint_alpha = 0.0;
+        physical.specular_opacity = (physical.specular_opacity * 1.18).min(0.84);
+    }
+    spec
+}
+
+fn surface(base: El, radius: f32) -> El {
+    use macos_optical::MacosOpticalElExt;
+    base.radius(radius).continuous_corners().liquid_glass(liquid_spec())
 }
 
 /// Round badge behind a glyph: saturated when the feature is on, faint glass otherwise.

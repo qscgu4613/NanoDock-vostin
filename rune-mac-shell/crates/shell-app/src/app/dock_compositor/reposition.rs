@@ -162,7 +162,7 @@ impl<T> DockCallbackSlot<T> {
     }
 }
 
-pub(crate) type MultiMonitorReconcileCb = Arc<dyn Fn() + Send + Sync>;
+pub(crate) type MultiMonitorReconcileCb = Arc<dyn Fn(&shell_ui::DockState, bool) + Send + Sync>;
 
 /// STA UI-thread multi-monitor MenuBar & topology reconciliation callback invoked from
 /// [`super::vsync_bridge::shell_dock_poll`] whenever a debounced (`400 ms`) monitor hot-plug /

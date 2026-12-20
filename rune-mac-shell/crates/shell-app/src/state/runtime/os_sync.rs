@@ -20,6 +20,7 @@ fn norm_id(s: &str) -> String {
     s.trim().to_ascii_lowercase()
 }
 
+#[allow(dead_code)]
 fn enrich_pins_as_launcher_entries(
     pins: &[PinnedShortcut],
     indexed: &[SpotlightEntry],
@@ -161,6 +162,62 @@ impl ShellRuntime {
         }
     }
 
+    /// Returns the user-configured default open behavior for Nano component windows.
+    pub fn nano_window_open_behavior(&self) -> shell_win32::NanoWindowOpenBehavior {
+        self.settings_store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings()
+            .preferences
+            .nano_window_open_behavior
+    }
+
+    /// Picks the most recently focused live NanoDock Settings window, if any.
+    pub(crate) fn pick_existing_settings_window(
+        &self,
+    ) -> Option<(isize, AppHandle<shell_ui::settings_window::SettingsState>)> {
+        let preferred = crate::state::window_focus::last_focused_hwnd("settings");
+        let windows = self
+            .settings_windows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if preferred != 0
+            && let Some(handle) = windows.get(&preferred)
+        {
+            return Some((preferred, handle.clone()));
+        }
+        if let Some((&hwnd, handle)) = windows.iter().next() {
+            return Some((hwnd, handle.clone()));
+        }
+        drop(windows);
+        std::sync::OnceLock::get(&self.settings_window)
+            .filter(|w| w.is_visible())
+            .map(|w| (0, w.clone()))
+    }
+
+    /// Picks the most recently focused live NanoMonitor window, if any.
+    pub(crate) fn pick_existing_monitor_window(
+        &self,
+    ) -> Option<(isize, AppHandle<shell_ui::monitor::NanoMonitorState>)> {
+        let preferred = crate::state::window_focus::last_focused_hwnd("monitor");
+        let windows = self
+            .monitor_windows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if preferred != 0
+            && let Some(handle) = windows.get(&preferred)
+        {
+            return Some((preferred, handle.clone()));
+        }
+        if let Some((&hwnd, handle)) = windows.iter().next() {
+            return Some((hwnd, handle.clone()));
+        }
+        drop(windows);
+        std::sync::OnceLock::get(&self.monitor_window)
+            .filter(|w| w.is_visible())
+            .map(|w| (0, w.clone()))
+    }
+
     /// Opens or focuses NanoFiles at `initial_path`, falling back to Windows File Explorer.
     pub fn open_files(&self, initial_path: Option<std::path::PathBuf>) {
         if let Some(cb) = std::sync::OnceLock::get(&self.open_files_cb) {
@@ -169,6 +226,15 @@ impl ShellRuntime {
             let _ = shell_win32::open_path_safely(&path);
         } else {
             let _ = shell_win32::open_file_explorer();
+        }
+    }
+
+    /// Explicitly opens a new NanoFiles window regardless of the default reuse preference.
+    pub fn open_new_files(&self, initial_path: Option<std::path::PathBuf>) {
+        if let Some(cb) = std::sync::OnceLock::get(&self.open_new_files_cb) {
+            cb(initial_path);
+        } else {
+            self.open_files(initial_path);
         }
     }
 
@@ -187,8 +253,7 @@ impl ShellRuntime {
         }
     }
 
-    /// Both the Dock launch path and its New Window command target the live
-    /// shell instead of starting a second copy of the shell executable.
+    /// Opens a Nano component window using the configured default open behavior.
     pub(crate) fn open_managed_window(&self, app_id: &str) -> bool {
         let id = app_id.trim();
         if id.eq_ignore_ascii_case(shell_win32::OWN_APP_ID_SETTINGS) {
@@ -197,6 +262,22 @@ impl ShellRuntime {
             self.open_files(None);
         } else if id.eq_ignore_ascii_case(shell_win32::OWN_APP_ID_MONITOR) {
             self.open_monitor_window(None);
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Explicitly opens a new instance of a Nano component window (Dock right-click New Window,
+    /// Shift+Click, Ctrl+N).
+    pub(crate) fn open_new_managed_window(&self, app_id: &str) -> bool {
+        let id = app_id.trim();
+        if id.eq_ignore_ascii_case(shell_win32::OWN_APP_ID_SETTINGS) {
+            self.open_new_settings_window(None);
+        } else if id.eq_ignore_ascii_case(shell_win32::OWN_APP_ID_FILES) {
+            self.open_new_files(None);
+        } else if id.eq_ignore_ascii_case(shell_win32::OWN_APP_ID_MONITOR) {
+            self.open_new_monitor_window(None);
         } else {
             return false;
         }
@@ -367,6 +448,7 @@ impl ShellRuntime {
         self.sync_search_appearance();
         self.sync_archive_appearance();
         self.sync_appmgr_appearance();
+        self.sync_shot_appearance();
         self.sync_widget_gallery_appearance();
         if changed && let Some(sm) = self.stage_manager_handle() {
             sm.notify_theme_changed();
@@ -447,9 +529,9 @@ impl ShellRuntime {
             .clone()
     }
 
-    /// Returns the canonical full application catalog (Start Menu + Desktop deduplicated +
-    /// UWP/MSIX), completely decoupled from `preferences.source`, for Dock running-window icon
-    /// enrichment and Spotlight app lookup.
+    /// Returns the canonical full application catalog (Start Menu + Desktop + Registry GUI +
+    /// UWP/MSIX + curated Windows System Tools), completely decoupled from `preferences.source`,
+    /// for Dock running-window icon enrichment, Spotlight lookup, Launchpad, and Start Menu.
     pub fn full_app_catalog(&self) -> Vec<SpotlightEntry> {
         let all_shortcuts = self
             .spotlight_indexer
@@ -460,10 +542,11 @@ impl ShellRuntime {
         merge_shortcut_and_uwp_entries(all_shortcuts, uwp, self.locale())
     }
 
-    /// Resolves the Apps Launcher catalog according to `preferences.source`:
-    /// - `0`: Same as Dock (`pin_store` pins enriched with canonical catalog metadata),
-    /// - `1` (default): All apps (Start Menu + Desktop deduplicated + UWP/MSIX),
-    /// - `2`: Start Menu & Store apps only (excludes Desktop shortcuts),
+    /// Resolves the Launchpad / Start Menu application catalog according to `preferences.source`,
+    /// strictly decoupled from Dock pins (Dock holds frequent pins; Launchpad & Start Menu show
+    /// all installed applications & auto-categorized Windows System Tools):
+    /// - `0 | 1` (default, migrates legacy `0`): All apps (Start Menu + Desktop + Registry GUI + UWP/MSIX + System Tools),
+    /// - `2`: Start Menu & Store apps + System Tools (excludes Desktop shortcuts),
     /// - `3`: Desktop apps only.
     pub fn merged_launcher_catalog(&self, shortcuts: Vec<SpotlightEntry>) -> Vec<SpotlightEntry> {
         let source = self
@@ -479,16 +562,6 @@ impl ShellRuntime {
             .map_or_else(|| shortcuts.clone(), SpotlightIndexer::list_apps_snapshot);
         let uwp = self.discovered_uwp_apps_snapshot();
         match source {
-            0 => {
-                let pins = self
-                    .pin_store
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pins()
-                    .to_vec();
-                let enriched_pool = merge_shortcut_and_uwp_entries(all_shortcuts, uwp, self.locale());
-                enrich_pins_as_launcher_entries(&pins, &enriched_pool)
-            }
             2 => {
                 let start_menu = self
                     .spotlight_indexer
@@ -528,16 +601,50 @@ impl ShellRuntime {
         }
     }
 
-    /// Opens and focuses the standalone NanoMonitor window, optionally jumping to `tab`.
+    /// Opens or focuses the standalone NanoMonitor window using the configured default open behavior.
     pub fn open_monitor_window(&self, tab: Option<shell_ui::monitor::MonitorTab>) {
+        self.open_monitor_window_with_mode(tab, false);
+    }
+
+    /// Explicitly opens a new standalone NanoMonitor window.
+    pub fn open_new_monitor_window(&self, tab: Option<shell_ui::monitor::MonitorTab>) {
+        self.open_monitor_window_with_mode(tab, true);
+    }
+
+    fn open_monitor_window_with_mode(
+        &self,
+        tab: Option<shell_ui::monitor::MonitorTab>,
+        force_new: bool,
+    ) {
         let Some(window) = std::sync::OnceLock::get(&self.monitor_window) else {
             return;
         };
-        let was_visible = window.is_visible();
-        if was_visible && let Some(open) = std::sync::OnceLock::get(&self.new_monitor_cb) {
-            open(tab);
-            return;
+        let prefer_existing = !force_new
+            && self.nano_window_open_behavior()
+                == shell_win32::NanoWindowOpenBehavior::PreferExisting;
+        let existing = self.pick_existing_monitor_window();
+        if let Some((hwnd, target)) = existing {
+            if prefer_existing {
+                if let Some(t) = tab {
+                    target.update(move |state, _| {
+                        state.active_tab = t;
+                        if t.is_process_like_tab() {
+                            state.sort_col = t.default_sort_column();
+                        }
+                    });
+                    if let Some(cb) = std::sync::OnceLock::get(&self.monitor_open_sync_cb) {
+                        cb(true, Some(t));
+                    }
+                }
+                crate::state::window_focus::present_window_handle(&target, hwnd);
+                return;
+            }
+            if let Some(open) = std::sync::OnceLock::get(&self.new_monitor_cb) {
+                open(tab);
+                return;
+            }
         }
+        let was_visible = window.is_visible();
         let prefs = self
             .settings_store
             .lock()

@@ -100,6 +100,9 @@ pub(super) fn stop_bootstrap_and_teardown_hosts(
         {
             ctrl.shutdown();
         }
+        if let Ok(mut docks) = hosts.secondary_docks.lock() {
+            docks.clear(rt);
+        }
         if let Ok(mut host) = hosts.secondary_menubar_host.lock() {
             host.detach_all(rt);
         }

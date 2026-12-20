@@ -52,6 +52,18 @@ impl ActivePopoverSource {
     }
 
     #[inline]
+    pub fn is_dock_context_menu(&self) -> bool {
+        matches!(
+            self,
+            Self::DockSettings
+                | Self::DockApp(_)
+                | Self::DockAppsLauncherMenu
+                | Self::DockDownloadsStackMenu
+                | Self::DockRecycleBin
+        )
+    }
+
+    #[inline]
     pub fn is_window_fan(&self) -> bool {
         matches!(self, Self::DockWindowFan(_))
     }
@@ -81,5 +93,28 @@ impl ActivePopoverSource {
             | Self::WidgetSettings(_)
             | Self::WidgetCardMenu(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_context_menu_frosted_scope_is_strictly_isolated_from_other_surfaces() {
+        assert!(ActivePopoverSource::DockSettings.is_dock_context_menu());
+        assert!(ActivePopoverSource::DockApp("demo".into()).is_dock_context_menu());
+        assert!(ActivePopoverSource::DockAppsLauncherMenu.is_dock_context_menu());
+        assert!(ActivePopoverSource::DockDownloadsStackMenu.is_dock_context_menu());
+        assert!(ActivePopoverSource::DockRecycleBin.is_dock_context_menu());
+
+        // Non-Dock-context-menu surfaces must NEVER be forced to frosted glass.
+        assert!(!ActivePopoverSource::MenuBar(MenuBarTriggerKind::AppleMenu).is_dock_context_menu());
+        assert!(!ActivePopoverSource::MenuBar(MenuBarTriggerKind::ControlCenter).is_dock_context_menu());
+        assert!(!ActivePopoverSource::MenuBar(MenuBarTriggerKind::Clock).is_dock_context_menu());
+        assert!(!ActivePopoverSource::DockDownloadsStack.is_dock_context_menu());
+        assert!(!ActivePopoverSource::DockWindowFan("demo".into()).is_dock_context_menu());
+        assert!(!ActivePopoverSource::WidgetGallery.is_dock_context_menu());
+        assert!(!ActivePopoverSource::AboutPc.is_dock_context_menu());
     }
 }

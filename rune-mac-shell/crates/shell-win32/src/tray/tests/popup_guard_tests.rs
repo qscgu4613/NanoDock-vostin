@@ -1393,3 +1393,82 @@ fn stabilize_tray_hover_popups_clamps_detected_baseline_flyout_below_menubar() {
     assert_eq!(rc_flyout.top, menubar.bottom);
     assert_eq!(rc_sticker.top, mon.top);
 }
+
+#[test]
+fn electron_ntqq_tray_menu_and_offscreen_top_popups_are_classified_without_matching_main_windows() {
+    use crate::tray::popup_guard::{
+        is_compact_electron_or_cef_tray_popup, is_offscreen_above_monitor_tray_popup,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_THICKFRAME,
+    };
+
+    // NTQQ / Electron `new BrowserWindow({ frame: false, skipTaskbar: true, alwaysOnTop: true })`:
+    // Chromium often keeps `WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX` without
+    // `WS_POPUP` and implements `skipTaskbar` via `ITaskbarList::DeleteTab` (no `WS_EX_TOOLWINDOW`),
+    // while setting `WS_EX_TOPMOST`. Compact menu must be recognized!
+    assert!(is_tray_popup_or_flyout_candidate(
+        "Chrome_WidgetWin_1",
+        WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0,
+        WS_EX_TOPMOST.0,
+        false,
+        210,
+        280,
+        1920,
+        1080,
+    ));
+    // Normal Electron login or main window (not topmost / not toolwindow) must NOT be matched!
+    assert!(!is_tray_popup_or_flyout_candidate(
+        "Chrome_WidgetWin_1",
+        WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0,
+        0,
+        false,
+        320,
+        448,
+        1920,
+        1080,
+    ));
+    // Large topmost Electron window (e.g. pinned chat window) must NOT match compact Electron rule!
+    assert!(!is_compact_electron_or_cef_tray_popup(
+        "Chrome_WidgetWin_1",
+        WS_EX_TOPMOST.0,
+        960,
+        720,
+        1920,
+        1080,
+    ));
+
+    // Any framework's compact non-maximized tray menu pushed offscreen above `monitor.top`
+    // (`y = -220..36` peeking only its bottom "退出" item) must be caught!
+    let mon = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    assert!(is_offscreen_above_monitor_tray_popup(
+        "CustomTrayMenuClass",
+        false,
+        ScreenRectPx::new(1500, -220, 1710, 36),
+        mon,
+    ));
+    // Maximized windows, SysShadow plumbing, and normal onscreen windows must NOT match.
+    assert!(!is_offscreen_above_monitor_tray_popup(
+        "Chrome_WidgetWin_1",
+        true,
+        ScreenRectPx::new(-8, -20, 1928, 1088),
+        mon,
+    ));
+    assert!(!is_offscreen_above_monitor_tray_popup(
+        "SysShadow",
+        false,
+        ScreenRectPx::new(1500, -220, 1710, 36),
+        mon,
+    ));
+    assert!(!is_offscreen_above_monitor_tray_popup(
+        "Chrome_WidgetWin_1",
+        false,
+        ScreenRectPx::new(1500, 34, 1710, 290),
+        mon,
+    ));
+}

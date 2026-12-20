@@ -1,10 +1,11 @@
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::Graphics::Gdi::{COLOR_DESKTOP, GetSysColor};
 use windows::Win32::System::Console::SetConsoleCtrlHandler;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, SPI_GETDESKWALLPAPER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
@@ -60,6 +61,19 @@ struct ExplorerGuardInner {
     restored: bool,
 }
 
+/// Win32 thread ID of the main UI thread that armed [`ExplorerGuard::install_panic_and_ctrlc_hooks`].
+///
+/// Only a panic on this main thread terminates the desktop shell process and requires immediate
+/// `emergency_restore_all()` inside the global panic hook. Panics on non-critical background
+/// worker threads leave the shell process alive, so invoking `emergency_restore_all()` for them
+/// would silently strip taskbar hiding, Win/Win+E hooks, folder associations, AppBar, and WPN.
+static PANIC_HOOK_MAIN_TID: AtomicU32 = AtomicU32::new(0);
+
+#[inline]
+pub(super) fn should_emergency_restore_on_panic(current_tid: u32, main_tid: u32) -> bool {
+    main_tid == 0 || current_tid == main_tid
+}
+
 /// RAII safety guard that hides Explorer taskbar (and optionally desktop icons) via
 /// `ShowWindowAsync(SW_HIDE)` — NEVER killing `explorer.exe` — and guarantees restoration on
 /// drop, panic, Ctrl+C, or escape hotkey.
@@ -79,12 +93,24 @@ impl ExplorerGuard {
     /// Idempotent: calling multiple times only installs the hooks once.
     pub fn install_panic_and_ctrlc_hooks() {
         HOOKS_INSTALLED.call_once(|| {
+            let main_tid = unsafe { GetCurrentThreadId() };
+            PANIC_HOOK_MAIN_TID.store(main_tid, Ordering::Release);
             let prev_hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |panic_info| {
+                let cur_tid = unsafe { GetCurrentThreadId() };
+                let expected_main = PANIC_HOOK_MAIN_TID.load(Ordering::Acquire);
                 let thread = std::thread::current();
                 let tname = thread.name().unwrap_or("<unnamed>");
-                crate::logger::log_warn(format!("PANIC on thread `{tname}`: {panic_info}"));
-                emergency_restore_all();
+                if should_emergency_restore_on_panic(cur_tid, expected_main) {
+                    crate::logger::log_warn(format!(
+                        "PANIC on main thread `{tname}` (tid={cur_tid}): {panic_info}"
+                    ));
+                    emergency_restore_all();
+                } else {
+                    crate::logger::log_warn(format!(
+                        "PANIC on background thread `{tname}` (tid={cur_tid}, main_tid={expected_main}); preserving live shell takeover: {panic_info}"
+                    ));
+                }
                 prev_hook(panic_info);
             }));
 

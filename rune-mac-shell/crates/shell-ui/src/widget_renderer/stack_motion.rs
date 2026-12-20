@@ -76,7 +76,7 @@ pub(super) fn render_card_face_for_entry(
             )
             .child(el().absolute(0.0, 0.0).size(w, h).child(body))
     } else if state.card_style.is_liquid_glass() && !state.reduce_transparency {
-        let material = crate::surface_material::SurfaceMaterial::card(
+        let material = crate::surface_material::SurfaceMaterial::dock(
             state.surface_style(),
             state.dark,
             false,
@@ -96,15 +96,18 @@ pub(super) fn render_card_face_for_entry(
             .continuous_corners()
             .child(clipped_body);
         if material.is_frosted() {
-            material.with_auto_frosted_fill(true).apply(base)
+            material
+                .with_frosted_fill(crate::colors::frosted_surface_fill(
+                    state.dark,
+                    false,
+                    state.glass_tinted,
+                ))
+                .apply(base)
         } else {
-            let themed_base =
-                if matches!(bg, WidgetBackground::SystemGlass) || mode == WidgetRenderMode::Clear {
-                    base.fill(material.backdrop_fill())
-                } else {
-                    base.gradient(palette.bg_top, palette.bg_bottom)
-                };
-            material.apply(themed_base)
+            // Reuse the exact Dock Liquid Glass pipeline (`base.continuous_corners().liquid_glass(spec)`
+            // with zero extra `.fill(...)` or `.gradient(...)` underneath) so desktop widgets match
+            // the Dock bar's clarity, tinting, and Snell-Descartes rim optics 1:1.
+            material.apply(base)
         }
     } else {
         col()

@@ -38,10 +38,8 @@ impl DesktopWidgetsController {
         } else {
             let snapshot = self.gallery_snapshot(rt, nc);
             handle.update(move |s, _| *s = snapshot);
-            handle.open();
         }
-        handle.show();
-        handle.focus();
+        crate::state::window_focus::present_own_app_window(handle, shell_win32::OWN_APP_ID_WIDGETS);
     }
 
     pub fn gallery_snapshot(&self, rt: &Arc<ShellRuntime>, nc: bool) -> Gallery {

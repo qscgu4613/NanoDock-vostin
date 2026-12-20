@@ -330,6 +330,8 @@ fn build_workspace_panes(
             state,
             preview.as_ref(),
             Some(INSPECTOR_SIDEBAR_W_DIP),
+            INSPECTOR_SIDEBAR_W_DIP,
+            viewport_h,
             theme,
             colors,
         ))
@@ -353,7 +355,9 @@ fn build_single_pane(
             FilesViewMode::Grid => {
                 build_grid_view(state, pane_idx, tab, pane_w, viewport_h, theme, colors)
             }
-            FilesViewMode::Columns => build_columns_view(state, pane_idx, tab, theme, colors),
+            FilesViewMode::Columns => {
+                build_columns_view(state, pane_idx, tab, pane_w, viewport_h, theme, colors)
+            }
         }
     } else {
         el().w_full().grow(1.0).fill(colors.content_bg)
@@ -481,7 +485,9 @@ pub fn handle_files_key_shortcut(state: &mut NanoFilesState, ev: &KeyEvent, tx: 
             true
         }
         Key::Function(2) => {
-            if let Some(path) = first_selected_path(state) {
+            if let Some((path, is_dir)) = first_selected_entry(state) {
+                state.begin_inline_rename(path.clone(), is_dir);
+                tx.focus("nanofiles-inline-rename-input", false);
                 state.dispatch(FilesAction::StartInlineRename(pane, path));
                 return true;
             }
@@ -530,8 +536,7 @@ fn handle_escape_shortcut(state: &mut NanoFilesState, tx: &mut Tx) -> bool {
         return true;
     }
     if state.inline_rename_path.is_some() {
-        state.inline_rename_path = None;
-        state.dispatch(FilesAction::CancelInlineRename);
+        state.cancel_inline_rename();
         tx.focus("nanofiles-root", false);
         return true;
     }
@@ -690,11 +695,11 @@ fn handle_ctrl_shortcut(
     }
 }
 
-fn first_selected_path(state: &NanoFilesState) -> Option<String> {
+fn first_selected_entry(state: &NanoFilesState) -> Option<(String, bool)> {
     let tab = state.active_tab()?;
     let id = tab.selected_ids.first()?;
     tab.entries
         .iter()
         .find(|e| &e.id == id)
-        .map(|e| e.path.clone())
+        .map(|e| (e.path.clone(), e.is_dir))
 }

@@ -52,6 +52,9 @@ pub(crate) struct MenuBarCompositorState {
     pub(crate) surface_subclass: Option<MenuSurfaceSubclass>,
     pub(crate) pending_dpi_slot: Option<Arc<PendingDpiSlot>>,
     pub(crate) backdrop: Option<HostBackdropController>,
+    /// Live picture of what lies behind the bar, refracted by its glass.
+    pub(crate) capture: Option<crate::os_services::live_window_capture::dock::worker::BackdropCapture>,
+    pub(crate) allow_screenshots: bool,
     /// Rectangles last applied with `SetWindowRgn`.
     window_region: Vec<(i32, i32, i32, i32)>,
     /// Layout revision of the glass panes last mirrored into the blur and the window region.
@@ -96,6 +99,8 @@ impl MenuBarCompositorState {
             surface_subclass: None,
             pending_dpi_slot: None,
             backdrop: None,
+            capture: None,
+            allow_screenshots: true,
             window_region: Vec::new(),
             surfaces_revision: 0,
         }
@@ -141,6 +146,52 @@ impl MenuBarCompositorState {
         // The window region uncovers the tray card, so its blur has to be in place by then.
         self.update_backdrop_regions(force_update);
         self.sync_window_region();
+        self.sync_capture();
+    }
+
+    pub(crate) fn set_allow_screenshots(&mut self, allow: bool) {
+        if self.allow_screenshots != allow {
+            self.allow_screenshots = allow;
+            self.sync_capture();
+        }
+    }
+
+    /// Feeds the lens while the glass of the bar is on screen and stops it otherwise.
+    fn sync_capture(&mut self) {
+        if self.capture.is_none() {
+            return;
+        }
+        let shown = self.hwnd != 0 && self.desired_backdrop_regions().is_some();
+        let Some(capture) = &mut self.capture else {
+            return;
+        };
+        if !shown {
+            capture.stop();
+            return;
+        }
+        let monitor = self
+            .layout_slot
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .monitor_bounds_px();
+        let scale = self.dpi_scale.max(0.5);
+        let px = |v: f32| (v * scale).round() as i32;
+        let mut lens = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for surface in bar_surfaces(self.monitor_id, self.is_primary) {
+            let [x, y, w, h] = surface.rect;
+            lens[0] = lens[0].min(monitor.left + px(x));
+            lens[1] = lens[1].min(monitor.top + px(y));
+            lens[2] = lens[2].max(monitor.left + px(x + w));
+            lens[3] = lens[3].max(monitor.top + px(y + h));
+        }
+        capture.sync_with_lens(
+            self.hwnd,
+            (monitor.left, monitor.top),
+            (px(self.size_dip.0), px(self.size_dip.1)),
+            Some(lens),
+            true,
+            self.allow_screenshots,
+        );
     }
 
     fn update_backdrop_regions(&mut self, force_update: bool) {
@@ -317,6 +368,7 @@ impl MenuBarCompositorState {
     pub(crate) fn begin_fullscreen_hide(&mut self) {
         self.fullscreen_hidden = true;
         self.backdrop_visible_applied = false;
+        self.sync_capture();
         if self.hwnd == 0 {
             return;
         }

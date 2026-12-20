@@ -248,8 +248,16 @@ pub(super) fn handle_overlay_click_px(
         .keys()
         .map(|&h| (h, st.cloaks.is_our_dwm_cloak(h)))
         .collect();
+    let is_base_slot_card = picked_hwnd.is_some_and(|target_h| {
+        st.anim_states
+            .get(monitor)
+            .and_then(|a| a.hit_slots_px.get(slot_idx))
+            .and_then(|s| s.windows.first())
+            .is_some_and(|w| w.hwnd == target_h)
+    });
     let (dead, eff) = if st.engine.config.anim_mode.expand_on_hover()
         && is_fan_active
+        && !is_base_slot_card
         && let Some(target_hwnd) = picked_hwnd
     {
         st.engine.activate_single_window_from_stage_checked(
@@ -496,9 +504,28 @@ pub(super) fn handle_sidebar_drag_end(
             .collect();
 
         if sd.over_desktop {
-            let eff = st
-                .engine
-                .drag_sidebar_window_out_to_desktop(monitor, sd.src_slot, sd.single_hwnd);
+            let (drop_pos_dip, work_rect_dip) = st
+                .topo
+                .iter()
+                .find(|t| t.device == monitor)
+                .map(|topo| {
+                    let s = topo.scale.max(0.5);
+                    (
+                        Some((
+                            screen_phys.0 as f32 / s,
+                            screen_phys.1 as f32 / s,
+                        )),
+                        Some(topo.work_rect_dip),
+                    )
+                })
+                .unwrap_or((None, None));
+            let eff = st.engine.drag_sidebar_window_out_to_desktop_at(
+                monitor,
+                sd.src_slot,
+                sd.single_hwnd,
+                drop_pos_dip,
+                work_rect_dip,
+            );
             apply_effects(st, eff);
         } else if let Some(dst_slot) = sd.target_sidebar_slot {
             if let Some(anim) = st.anim_states.get_mut(monitor) {

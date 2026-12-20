@@ -68,6 +68,9 @@ fn emergency_restore_is_idempotent_and_drains_registry() {
 fn panic_and_ctrlc_hooks_install_is_idempotent() {
     ExplorerGuard::install_panic_and_ctrlc_hooks();
     ExplorerGuard::install_panic_and_ctrlc_hooks();
+    assert!(guard::should_emergency_restore_on_panic(100, 100));
+    assert!(guard::should_emergency_restore_on_panic(100, 0));
+    assert!(!guard::should_emergency_restore_on_panic(200, 100));
 }
 
 #[test]

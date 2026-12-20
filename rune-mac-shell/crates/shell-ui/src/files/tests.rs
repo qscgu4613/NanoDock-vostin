@@ -550,9 +550,13 @@ fn keyboard_shortcuts_emit_expected_actions() {
     };
     rt.key(ctrl_z);
     rt.frame(1.0 / 60.0);
-    // F2 -> StartInlineRename
+    // F2 -> StartInlineRename (auto-focuses inline input), Escape exits cleanly before Delete.
     rt.key(KeyEvent::from(Key::Function(2)));
     rt.frame(1.0 / 60.0);
+    assert!(rt.state.inline_rename_path.is_some());
+    rt.key(KeyEvent::from(Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.inline_rename_path.is_none());
     // Delete -> DeleteSelected { permanent: false }
     rt.key(KeyEvent::from(Key::Delete));
     rt.frame(1.0 / 60.0);

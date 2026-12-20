@@ -69,6 +69,10 @@ pub(crate) fn gallery_spec(
                     );
                     if let Some(rt) = rt_open.upgrade() {
                         rt.request_tracker_refresh(false);
+                        if prev != 0 && prev != hwnd {
+                            rt.notify_stage_manager_own_app_closed(prev);
+                        }
+                        rt.notify_stage_manager_own_app_shown(hwnd);
                     }
                 }
             })
@@ -78,6 +82,7 @@ pub(crate) fn gallery_spec(
                     shell_win32::unregister_own_app_window(prev);
                     if let Some(rt) = rt_rel.upgrade() {
                         rt.request_tracker_refresh(false);
+                        rt.notify_stage_manager_own_app_closed(prev);
                     }
                 }
             });

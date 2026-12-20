@@ -9,4 +9,5 @@ mod view;
 use crate::AppsLauncherState;
 use state::folder_name;
 pub(crate) use state::LONG_PRESS_EDIT_SECS;
+pub(crate) use view::{LaunchpadGlassRole, launchpad_glass};
 pub use state::{ClassicState, Edit, EditHandler, Tile, launcher_poll, launcher_view};

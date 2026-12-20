@@ -425,13 +425,10 @@ fn try_activate_stage0_window_from_runtime(
         return false;
     }
 
-    let hwnd_to_focus = entry
-        .windows
-        .iter()
-        .find(|w| !w.is_minimized)
-        .or_else(|| entry.windows.first())
-        .map(|w| w.hwnd)
-        .filter(|&h| h != 0);
+    let hwnd_to_focus = entry.windows.iter()
+        .filter(|w| unsafe { IsWindowVisible(HWND(w.hwnd as *mut _)) }.as_bool())
+        .min_by_key(|w| w.is_minimized)
+        .map(|w| w.hwnd);
     let Some(hwnd) = hwnd_to_focus else {
         return false;
     };
@@ -548,12 +545,15 @@ pub fn activate_or_launch_from_runtime_with_tx(
                 _ => (Vec::new(), None),
             };
 
-            let cached_main = rt_worker.lookup_last_known_main_window(&keys);
-            if let Some(rec) = cached_main
-                && !unsafe { IsWindow(Some(HWND(rec.hwnd as *mut c_void))) }.as_bool()
-            {
-                rt_worker.invalidate_last_known_main_window(rec.hwnd);
-            }
+            let cached_main = rt_worker.lookup_last_known_main_window(&keys).filter(|rec| {
+                let mut owner = 0;
+                unsafe { GetWindowThreadProcessId(HWND(rec.hwnd as *mut _), Some(&mut owner)) };
+                if owner == 0 || owner != rec.pid {
+                    rt_worker.invalidate_last_known_main_window(rec.hwnd);
+                    return false;
+                }
+                matching_pids.contains(&owner)
+            });
 
             let is_cold_or_fallback = match &exemption {
                 AppExemption::Explorer | AppExemption::TerminalShell => true,

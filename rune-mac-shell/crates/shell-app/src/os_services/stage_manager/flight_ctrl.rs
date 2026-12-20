@@ -97,6 +97,21 @@ impl ActiveFlightController {
         self.hold_frames_after_commit.remove(&hwnd);
     }
 
+    /// Cancels any stale *incoming* flight cards on `monitor` when an external `Alt+Tab`/hotkey
+    /// activation interrupts an in-progress switch mid-flight.
+    pub(super) fn cancel_incoming_for_monitor(&mut self, monitor: &str) {
+        for f in &self.flights {
+            if f.monitor == monitor && f.is_incoming {
+                self.hold_frames_after_commit.remove(&f.hwnd);
+                for &c in &f.companion_hwnds {
+                    self.hold_frames_after_commit.remove(&c);
+                }
+            }
+        }
+        self.flights
+            .retain(|f| !(f.monitor == monitor && f.is_incoming));
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn launch_group_flight(
         &mut self,

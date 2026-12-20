@@ -218,6 +218,17 @@ impl BackdropStyle {
         Self::clear_glass()
     }
 
+    /// Canonical Liquid Glass `HostBackdrop` style shared by the Dock pill, Desktop Widgets,
+    /// and Nano Start Menu (`saturation = 1.08`, `blur_sigma = (blur_percent.min(100) * 0.4) * 0.5`).
+    #[inline]
+    pub fn dock_liquid_glass(blur_percent: u32) -> Self {
+        Self {
+            blur_sigma: (blur_percent.min(100) as f32 * 0.4) * 0.5,
+            saturation: 1.08,
+            use_effect_brush: true,
+        }
+    }
+
     /// Apple Liquid Glass Tier 3 vibrancy preset for floating desktop toast notification banners
     /// (`blur_sigma = 36.0`, `saturation = 1.50`, aligned with `APPLE_LIQUID_GLASS_SPEC.md` and
     /// design D6).

@@ -70,6 +70,8 @@ pub struct FilesWindowController {
     pub(super) last_shell_open: Option<std::time::Instant>,
     pub(super) quick_look_request_id: u64,
     pub(super) quick_look_path: Option<PathBuf>,
+    pub(super) inline_preview_request_id: u64,
+    pub(super) inline_preview_path: Option<PathBuf>,
     pub(super) context_menu_target: Option<PathBuf>,
     pub(super) window_size_dip: (f32, f32),
     pub(super) visits: Vec<String>,
@@ -137,6 +139,8 @@ impl FilesWindowController {
             last_shell_open: None,
             quick_look_request_id: 0,
             quick_look_path: None,
+            inline_preview_request_id: 0,
+            inline_preview_path: None,
             context_menu_target: None,
             window_size_dip: NANOFILES_DEFAULT_SIZE,
             drop_bounds: shell_ui::files::FilesDropBounds::default(),
@@ -375,6 +379,7 @@ impl FilesWindowController {
 
     pub(super) fn reset_navigation_ui(state: &mut NanoFilesState) {
         state.dismiss_popups();
+        state.inline_rename_path = None;
         state.quick_look.visible = false;
         state.search_active = false;
         state.search_query.clear();
@@ -382,11 +387,7 @@ impl FilesWindowController {
     }
 
     pub(super) fn present_window(&self) {
-        if self.hwnd != 0 && shell_win32::is_window_minimized(self.hwnd) {
-            let _ = shell_win32::restore_or_reopen_hwnd(self.hwnd, None);
-        }
-        self.handle.open();
-        self.handle.focus();
+        crate::app::standalone::present_window_handle(&self.handle, self.hwnd);
     }
 
     /// Stops watcher, cancels tasks, and releases transient engine & thumbnail cache memory.
@@ -401,6 +402,8 @@ impl FilesWindowController {
         self.last_shell_open = None;
         self.pending_select_path = None;
         self.quick_look_path = None;
+        self.inline_preview_request_id = 0;
+        self.inline_preview_path = None;
         self.context_menu_target = None;
         self.thumb_pixels.clear();
         for pane in &mut self.panes {

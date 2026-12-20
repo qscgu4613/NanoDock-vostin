@@ -848,6 +848,96 @@ fn dock_app_menu_switches_hide_to_show_when_hidden_and_lookup_is_case_insensitiv
 }
 
 #[test]
+fn dock_nanodock_menu_uses_safe_quit_and_omits_new_window_and_bottom_quit() {
+    let h = build_test_harness("dock_nanodock_menu");
+    {
+        let mut entries = h.runtime.dock_entries.write().unwrap();
+        entries.push(shell_win32::DockAppEntry {
+            app_id: shell_win32::OWN_APP_ID_SETTINGS.to_string(),
+            title: "NanoDock".to_string(),
+            exe_path: Some(std::path::PathBuf::from(r"C:\Program Files\NanoDock\NanoDock.exe")),
+            launch_path: Some(std::path::PathBuf::from(r"C:\Users\Public\Desktop\NanoDock.lnk")),
+            hwnds: vec![0x9901],
+            windows: vec![shell_win32::DockWindowItem {
+                hwnd: 0x9901,
+                title: "NanoDock".to_string(),
+                is_active: true,
+                is_minimized: false,
+            }],
+            is_pinned: true,
+            is_running: true,
+            is_active: true,
+            is_flashing: false,
+            unread_count: 0,
+            first_seen_seq: 0,
+        });
+        entries.push(shell_win32::DockAppEntry {
+            app_id: shell_win32::OWN_APP_ID_FILES.to_string(),
+            title: "NanoFiles".to_string(),
+            exe_path: Some(std::path::PathBuf::from(r"C:\Program Files\NanoDock\NanoDock.exe")),
+            launch_path: None,
+            hwnds: vec![0x9902],
+            windows: vec![shell_win32::DockWindowItem {
+                hwnd: 0x9902,
+                title: "NanoFiles".to_string(),
+                is_active: false,
+                is_minimized: false,
+            }],
+            is_pinned: false,
+            is_running: true,
+            is_active: false,
+            is_flashing: false,
+            unread_count: 0,
+            first_seen_seq: 1,
+        });
+    }
+
+    let PopoverContent::Menu { items, .. } = build_dock_app_menu_content(
+        shell_win32::OWN_APP_ID_SETTINGS,
+        UiLocale::ZhCn,
+        &h.runtime,
+    )
+    .expect("NanoDock context menu") else {
+        panic!("expected menu popover");
+    };
+    assert!(items.iter().any(|it| matches!(
+        it,
+        PopoverMenuItem::Action { id, label, .. }
+            if id == "dock:safe_quit_nanodock" && label == "安全退出NanoDock"
+    )));
+    assert!(!items.iter().any(|it| matches!(
+        it,
+        PopoverMenuItem::Action { id, .. } if id.starts_with("dock:new_window:")
+    )));
+    assert!(!items.iter().any(|it| matches!(
+        it,
+        PopoverMenuItem::Action { id, .. } if id.starts_with("dock:quit:")
+    )));
+
+    // Sub-apps (e.g. NanoFiles) still keep "打开新窗口" and "退出".
+    let PopoverContent::Menu { items: files_items, .. } = build_dock_app_menu_content(
+        shell_win32::OWN_APP_ID_FILES,
+        UiLocale::ZhCn,
+        &h.runtime,
+    )
+    .expect("NanoFiles context menu") else {
+        panic!("expected menu popover");
+    };
+    assert!(files_items.iter().any(|it| matches!(
+        it,
+        PopoverMenuItem::Action { id, .. } if id == "dock:new_window:nanodock.files"
+    )));
+    assert!(files_items.iter().any(|it| matches!(
+        it,
+        PopoverMenuItem::Action { id, .. } if id == "dock:quit:nanodock.files"
+    )));
+    assert!(!files_items.iter().any(|it| matches!(
+        it,
+        PopoverMenuItem::Action { id, .. } if id == "dock:safe_quit_nanodock"
+    )));
+}
+
+#[test]
 fn notification_center_grouping_icons_expand_group_dismiss_and_clear_all_end_to_end() {
     use crate::popovers::build_notification_center_state;
     use shell_ui::{compute_popover_size_dip, group_notification_items};

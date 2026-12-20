@@ -32,9 +32,8 @@ pub use placement::{
 };
 #[allow(unused_imports)]
 pub use search::build_spotlight_callbacks;
-#[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use search::search_user_common_dirs_in;
+pub(crate) use search::{search_user_common_dirs_in, user_common_search_roots};
 
 #[cfg(test)]
 mod tests {

@@ -192,6 +192,7 @@ pub fn window_spec(runtime: &Arc<ShellRuntime>, visible: bool) -> AnyWindowSpec 
                     let prev = hwnd_open.swap(hwnd, Ordering::AcqRel);
                     if prev != 0 && prev != hwnd {
                         shell_win32::unregister_own_app_window(prev);
+                        rt_open.notify_stage_manager_own_app_closed(prev);
                     }
                     standalone::prepare_window(hwnd);
                     shell_win32::register_own_app_window(
@@ -202,6 +203,7 @@ pub fn window_spec(runtime: &Arc<ShellRuntime>, visible: bool) -> AnyWindowSpec 
                         ),
                     );
                     rt_open.request_tracker_refresh(false);
+                    rt_open.notify_stage_manager_own_app_shown(hwnd);
                     ensure_indexing_started(&rt_open, &eng_open);
                     sync_status_and_requery(
                         &rt_open,
@@ -218,6 +220,7 @@ pub fn window_spec(runtime: &Arc<ShellRuntime>, visible: bool) -> AnyWindowSpec 
                 if prev != 0 {
                     shell_win32::unregister_own_app_window(prev);
                     rt_closed.request_tracker_refresh(false);
+                    rt_closed.notify_stage_manager_own_app_closed(prev);
                 }
             });
     }
@@ -271,9 +274,7 @@ fn register_runtime_hooks(
             st.compact_rows = prefs.compact_rows;
             st.active = true;
         });
-        h_open.open();
-        h_open.show();
-        h_open.focus();
+        crate::app::standalone::present_own_app_window(&h_open, shell_win32::OWN_APP_ID_SEARCH);
         ensure_indexing_started(&rt, &eng_open);
         sync_status_and_requery(&rt, &eng_open, &h_open, &qp_open, &rows_open, &coord_open);
     }));

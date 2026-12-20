@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use macos_kit::{ControlSize, GlassBackdropMode, MacLanguage, MacTheme};
-use macos_optical::{FigmaBlendMode, LiquidGlassSpec, MacosOpticalElExt};
+use macos_optical::{FigmaBlendMode, MacosOpticalElExt};
 use rune::{Color, El, KeyEvent, Pixels, TextEdit};
 
-use crate::colors::shot_palette;
+use crate::colors::{frosted_surface_fill, shot_palette};
 use crate::i18n::UiLocale;
 use crate::surface_material::{
-    DEFAULT_SURFACE_BLUR_PERCENT, base_liquid_glass_spec_with_backdrop,
+    DEFAULT_SURFACE_BLUR_PERCENT, GlobalSurfaceStyle, SurfaceMaterial, SurfaceShadow,
+    base_liquid_glass_spec_with_backdrop,
 };
 
 pub use super::placement::{
@@ -549,6 +550,11 @@ pub struct ShotHistoryState {
     pub theme_dark: bool,
     pub reduce_transparency: bool,
     pub blur_percent: u32,
+    /// Propagated global material setting (`LiquidGlass` vs `Frosted`, `Clear` vs `Tinted`, and
+    /// `blur_percent`) matching Desktop Widget cards and the Dock pill.
+    pub surface_style: GlobalSurfaceStyle,
+    /// Effective display DPI scale (`>= 0.5`) used for crisp 1px rim highlights.
+    pub dpi_scale: f32,
     /// Uses Win32 DComp `ExternalHostBackdrop` on live floating windows (`true`) or in-window
     /// refraction (`false`) when embedded inside offline specimen views.
     pub use_external_backdrop: bool,
@@ -573,6 +579,8 @@ impl Default for ShotHistoryState {
             theme_dark: true,
             reduce_transparency: false,
             blur_percent: DEFAULT_SURFACE_BLUR_PERCENT,
+            surface_style: GlobalSurfaceStyle::default(),
+            dpi_scale: 1.0,
             use_external_backdrop: true,
             locale: UiLocale::default(),
             callbacks: ShotHistoryCallbacks::default(),
@@ -607,26 +615,51 @@ impl ShotHistoryState {
     pub fn close_item_menu(&mut self) {
         self.menu_target_id = None;
     }
+
+    /// Updates the propagated global surface material and keeps legacy `blur_percent` in sync.
+    #[inline]
+    pub fn set_surface_style(&mut self, style: GlobalSurfaceStyle) {
+        self.surface_style = style;
+        self.blur_percent = style.blur_percent;
+    }
 }
 
-/// Builds a Dock-matched Tinted Liquid Glass [`LiquidGlassSpec`] derived directly from
-/// [`base_liquid_glass_spec_with_backdrop`].
-///
-/// When `in_window` is `true` (fullscreen capture overlay toolbar or embedded studio specimens),
-/// the lens samples in-window pixels (`GlassBackdropMode::InWindowBlur`) while preserving the
-/// exact Dock tinted luminosity/normal blend layers and directional specular rim.
-#[inline]
-pub(crate) fn shot_tinted_glass_spec(
+/// Applies the exact Desktop Widget card / Dock [`SurfaceMaterial`] pipeline onto the floating
+/// NanoShot history rail, respecting global `LiquidGlass` vs `Frosted`, `Clear` vs `Tinted`,
+/// `blur_percent`, and `Reduce Transparency` settings with zero extra backing fill underneath.
+pub(crate) fn apply_shot_history_surface_material(
+    base: El,
+    style: GlobalSurfaceStyle,
     dark: bool,
-    blur_percent: u32,
+    reduce_transparency: bool,
+    dpi_scale: f32,
     in_window: bool,
-) -> LiquidGlassSpec {
-    let mode = if in_window {
-        GlassBackdropMode::InWindowBlur
+    with_shadow: bool,
+) -> El {
+    let mut material = SurfaceMaterial::dock(style, dark, reduce_transparency)
+        .with_dpi_scale(dpi_scale.max(0.5))
+        .with_shadow(SurfaceShadow::None);
+    if material.is_frosted() {
+        material = material.with_frosted_fill(frosted_surface_fill(dark, false, style.glass_tinted));
+    } else if material.is_liquid_glass() && in_window {
+        let tinted = style.glass_tinted;
+        let blur = style.blur_percent;
+        material = material.map_liquid_spec(|spec| {
+            *spec = base_liquid_glass_spec_with_backdrop(
+                dark,
+                tinted,
+                blur,
+                GlassBackdropMode::InWindowBlur,
+            );
+        });
+    }
+    let styled = material.apply(base);
+    if with_shadow {
+        let shadow_alpha = if dark { 0.36 } else { 0.16 };
+        styled.shadow(8.0, 22.0, Color::BLACK.alpha(shadow_alpha))
     } else {
-        GlassBackdropMode::ExternalHostBackdrop
-    };
-    base_liquid_glass_spec_with_backdrop(dark, true, blur_percent, mode)
+        styled
+    }
 }
 
 /// Applies a bright light-tinted Liquid Glass surface onto NanoShot capture toolbars so they
@@ -660,33 +693,6 @@ pub(crate) fn apply_shot_toolbar_light_glass(
         base.continuous_corners().liquid_glass(spec)
     };
     styled.shadow(8.0, 24.0, Color::BLACK.alpha(0.32))
-}
-
-/// Applies Dock-matched Tinted Liquid Glass (or a crisp solid fallback under Reduce Transparency)
-/// with floating elevation shadow onto a NanoShot surface (`toolbar` capsule or `history` rail).
-pub(crate) fn apply_shot_tinted_glass(
-    base: El,
-    dark: bool,
-    reduce_transparency: bool,
-    blur_percent: u32,
-    in_window: bool,
-    with_shadow: bool,
-) -> El {
-    let styled = if reduce_transparency {
-        let pal = shot_palette(dark, true);
-        base.continuous_corners()
-            .fill(pal.panel_bg)
-            .border(1.0, pal.panel_border)
-    } else {
-        let spec = shot_tinted_glass_spec(dark, blur_percent, in_window);
-        base.continuous_corners().liquid_glass(spec)
-    };
-    if with_shadow {
-        let shadow_alpha = if dark { 0.36 } else { 0.16 };
-        styled.shadow(8.0, 22.0, Color::BLACK.alpha(shadow_alpha))
-    } else {
-        styled
-    }
 }
 
 /// Builds a [`MacTheme`] matching NanoShot's `(dark, reduce_transparency, locale)` flags.

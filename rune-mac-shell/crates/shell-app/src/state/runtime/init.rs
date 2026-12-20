@@ -321,6 +321,7 @@ impl ShellRuntime {
             files_archive_enabled_sync_cb: Default::default(),
             files_appearance_sync_cb: Default::default(),
             open_files_cb: Default::default(),
+            open_new_files_cb: Default::default(),
             reveal_files_cb: Default::default(),
             open_shell_folder_cb: Default::default(),
             archive_prefs_sync_cb: Default::default(),
@@ -339,6 +340,7 @@ impl ShellRuntime {
             appmgr_shutdown_cb: Default::default(),
             shot_trigger_cb: OnceLock::new(),
             shot_prefs_changed_cb: OnceLock::new(),
+            shot_appearance_sync_cb: OnceLock::new(),
             shot_toast_click_cb: OnceLock::new(),
             radial_backdrop_sync_cb: Default::default(),
             surface_style_sync_cb: Default::default(),
@@ -434,6 +436,7 @@ impl ShellRuntime {
             icon_tiles: AtomicBool::new(cfg.icon_tiles),
             show_apps_launcher: AtomicBool::new(cfg.show_apps_launcher),
             separate_spaces: AtomicBool::new(cfg.separate_spaces),
+            dock_all_displays: AtomicBool::new(cfg.preferences.dock_all_displays),
             dock_position: RwLock::new(cfg.dock_position),
             dock_icon_size_dip: AtomicU32::new(cfg.dock_icon_size_dip),
             dock_magnify_percent: AtomicU32::new(cfg.dock_magnify_percent),
@@ -688,6 +691,7 @@ impl ShellRuntime {
         self.sync_files_appearance();
         self.sync_archive_appearance();
         self.sync_appmgr_appearance();
+        self.sync_shot_appearance();
         self.sync_menubar_network_icon();
         self.wake_all_menubar_surfaces();
         self.wake_dock_surface();
@@ -733,6 +737,17 @@ impl ShellRuntime {
         self.quit_shell();
     }
 
+    /// Cleanly relaunches the current NanoDock executable after this instance exits (waiting for
+    /// our PID to terminate so hooks, workarea, and single-instance resources release first).
+    pub fn request_user_restart(&self) {
+        if !self.is_headless
+            && let Ok(exe) = std::env::current_exe()
+        {
+            spawn_delayed_relaunch_helper(std::process::id(), &exe);
+        }
+        self.quit_shell();
+    }
+
     /// Cleanly restores Explorer & quits the entire multi-window Rune shell.
     pub fn quit_shell(&self) {
         self.shell_quitting.store(true, Ordering::SeqCst);
@@ -754,4 +769,31 @@ impl ShellRuntime {
         self.menubar_handle.quit();
         self.wake_menubar_surface();
     }
+}
+
+fn spawn_delayed_relaunch_helper(parent_pid: u32, exe: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"));
+    let powershell = sys_root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let escaped_exe = exe.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$p={parent_pid};\
+         for($i=0;$i -lt 40;$i++){{\
+           if(-not (Get-Process -Id $p -ErrorAction SilentlyContinue)){{break}}\
+           Start-Sleep -Milliseconds 150\
+         }}\
+         Start-Sleep -Milliseconds 150;\
+         if(Test-Path -LiteralPath '{escaped_exe}'){{Start-Process -FilePath '{escaped_exe}'}}"
+    );
+    let _ = std::process::Command::new(powershell)
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
 }

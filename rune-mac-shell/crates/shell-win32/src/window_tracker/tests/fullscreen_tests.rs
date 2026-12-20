@@ -274,6 +274,10 @@ fn detect_active_screenshot_overlay_handles_tools_and_exclusions() {
     );
     own.is_own_process = true;
 
+    for exe in ["cs2.exe", "vlc.exe", "chrome.exe"] {
+        let player = make_probe(25, "SDL_app", exe, 0, WS_EX_TOPMOST.0, mon1.1);
+        assert!(!detect_active_screenshot_overlay(&[player], &monitors, &[]).active);
+    }
     let neg = detect_active_screenshot_overlay(
         &[transparent_hud, small_pin, worker_w, chrome, own],
         &monitors,

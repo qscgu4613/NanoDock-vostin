@@ -8,7 +8,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT,
-    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, SetWindowLongPtrW, WM_NCDESTROY,
+    HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_NCDESTROY,
     WM_NCHITTEST, WS_THICKFRAME,
 };
 
@@ -39,6 +40,24 @@ pub(crate) fn prepare_window(raw: isize) {
         if !SetWindowSubclass(hwnd, Some(resize_proc), 1, 0).as_bool() {
             shell_win32::log_warn("[NanoDock] Failed to install window resize hit testing");
         }
+        // Trigger `WM_NCCALCSIZE(wparam = 1)` immediately so winit's borderless handler expands
+        // `rcClient` to match `rcWindow`. Otherwise windows created with explicit physical size
+        // and position retain Win32's default `WS_CAPTION | WS_THICKFRAME` inset (`rcClient <
+        // rcWindow`), exposing transparent dead bands in DWM thumbnails and offsetting edge hits.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE
+                | SWP_NOSIZE
+                | SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | SWP_FRAMECHANGED
+                | SWP_NOOWNERZORDER,
+        );
     }
 }
 
@@ -162,6 +181,11 @@ pub(crate) fn options(
     options.physical_size = (!runtime.is_headless).then_some(size);
     options
 }
+
+pub(crate) use crate::state::window_focus::{
+    present_own_app_window, present_window_handle, record_focus_window, register_focus_window,
+    unregister_focus_window,
+};
 
 #[cfg(test)]
 mod tests {

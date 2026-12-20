@@ -21,14 +21,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::tray_popup_detector::{
-    TRAY_CLICK_MENU_ALIGN_MAX_WIDTH_DIP, TrayMenuAlignEvent, TrayMenuMenubarAlignFsm,
+    TRAY_CLICK_MENU_ALIGN_MAX_WIDTH_DIP, TRAY_POPUP_WS_CAPTION_OR_THICKFRAME, TRAY_POPUP_WS_POPUP,
+    TrayMenuAlignEvent, TrayMenuMenubarAlignFsm,
 };
 use crate::window_tracker::{ScreenRectPx, WindowFilterInput, is_taskbar_eligible_window};
 
 use super::super::click::synthesize_click_anchor_rect;
 use super::super::enumerate::{is_plumbing_window_class, read_hwnd_class};
 use super::super::types::monotonic_ms_now;
-use super::discovery::query_monitor_work_area_for_rect;
+use super::discovery::{
+    is_compact_electron_or_cef_tray_popup, is_offscreen_above_monitor_tray_popup,
+    query_monitor_bounds_near, query_monitor_work_area_for_rect,
+};
 
 /// Promotes `hwnd` into the `WS_EX_TOPMOST` band (optionally moving it to `(x, y)`
 /// per `flags`). Returns `true` only when the window really carries `WS_EX_TOPMOST` afterwards.
@@ -342,17 +346,32 @@ pub fn arm_tray_menu_menubar_align(
     }
 }
 
-/// Returns `true` when the active click-alignment FSM yielded `hwnd` to application management
-/// after hitting its 2-move limit.
-pub(in crate::tray) fn is_tray_menu_hwnd_app_managed(hwnd: isize) -> bool {
+/// Returns `true` when `stabilize.rs` / `wake.rs` should skip clamping `hwnd` because the FSM
+/// already yielded it to the application. When `rect_top < menubar_top` (the popup was pushed
+/// offscreen above the top of the monitor, e.g. NTQQ / Electron computing `y = cursor_y - h < 0`),
+/// allows a bounded number of emergency rescues so the menu is never left clipped above `y = 0`.
+pub(in crate::tray) fn should_yield_tray_menu_hwnd(
+    hwnd: isize,
+    rect_top: i32,
+    menubar_top: i32,
+) -> bool {
     if !TRAY_MENU_ALIGN_ACTIVE.load(Ordering::Acquire) || hwnd == 0 {
         return false;
     }
-    tray_menu_align_fsm()
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().map(|fsm| fsm.is_app_managed(hwnd)))
-        .unwrap_or(false)
+    let Ok(mut guard) = tray_menu_align_fsm().lock() else {
+        return false;
+    };
+    let Some(fsm) = guard.as_mut() else {
+        return false;
+    };
+    if !fsm.is_app_managed(hwnd) {
+        return false;
+    }
+    if rect_top < menubar_top {
+        !fsm.try_consume_offscreen_top_rescue(hwnd)
+    } else {
+        true
+    }
 }
 
 fn should_probe_align_win_event(event: u32, pid: u32, raw_hwnd: isize, now_ms: u64) -> bool {
@@ -364,7 +383,7 @@ fn should_probe_align_win_event(event: u32, pid: u32, raw_hwnd: isize, now_ms: u
         Some(fsm) if !fsm.is_active_at(now_ms) => None,
         Some(fsm) => Some(
             fsm.contains_pid(pid)
-                && (!is_loc || (fsm.has_moved(raw_hwnd) && !fsm.is_app_managed(raw_hwnd))),
+                && (!is_loc || fsm.should_probe_location_change(raw_hwnd, now_ms)),
         ),
         None => None,
     };
@@ -416,7 +435,17 @@ pub(crate) fn on_tray_menu_align_win_event(event: u32, pid: u32, hwnd: HWND) {
     let has_owner = unsafe { GetWindow(hwnd, GW_OWNER) }
         .map(|o| !o.0.is_null())
         .unwrap_or(false);
+    let popup_rect = ScreenRectPx::new(rc.left, rc.top, rc.right, rc.bottom);
+    let w = rc.right.saturating_sub(rc.left);
+    let h = rc.bottom.saturating_sub(rc.top);
+    let mon = query_monitor_bounds_near(((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2));
+    let mon_w = mon.right.saturating_sub(mon.left);
+    let mon_h = mon.bottom.saturating_sub(mon.top);
+    let is_custom_tray_menu = !is_menu_class
+        && (is_compact_electron_or_cef_tray_popup(&cls, ex_style, w, h, mon_w, mon_h)
+            || is_offscreen_above_monitor_tray_popup(&cls, is_maximized, popup_rect, mon));
     let is_app_window = !is_menu_class
+        && !is_custom_tray_menu
         && is_taskbar_eligible_window(&WindowFilterInput {
             is_visible: true,
             has_owner,
@@ -425,12 +454,17 @@ pub(crate) fn on_tray_menu_align_win_event(event: u32, pid: u32, hwnd: HWND) {
             is_own_process: false,
             class_name: "",
         });
+    let effective_style = if is_custom_tray_menu {
+        (style | TRAY_POPUP_WS_POPUP) & !TRAY_POPUP_WS_CAPTION_OR_THICKFRAME
+    } else {
+        style
+    };
     let ev = TrayMenuAlignEvent {
         event,
         pid,
         hwnd: raw,
-        rect: ScreenRectPx::new(rc.left, rc.top, rc.right, rc.bottom),
-        style,
+        rect: popup_rect,
+        style: effective_style,
         is_maximized: !is_menu_class && (is_maximized || is_app_window),
         is_menu_class,
         max_width_px,

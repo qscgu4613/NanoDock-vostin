@@ -25,7 +25,17 @@ fn p1_bilingual_strings_and_menus_cover_recents_stacks_icons_and_sizing() {
 
         let cfg_items = build_dock_settings_menu(locale, false, true, true, true, 44, 148);
         assert_eq!(cfg_items[0].effective_id(false), Some("apps:open"));
-        assert_eq!(cfg_items.last().unwrap().effective_id(false), Some("shell:dock_preferences"));
+        assert!(
+            cfg_items
+                .iter()
+                .any(|item| item.effective_id(false) == Some("shell:dock_preferences"))
+        );
+        assert!(
+            cfg_items
+                .iter()
+                .any(|item| item.effective_id(false) == Some("dock:restart_nanodock"))
+        );
+        assert_eq!(cfg_items.last().unwrap().effective_id(false), Some("dock:quit_nanodock"));
     }
     assert_ne!(
         ZH_CN_STRINGS.menu_open_in_explorer,
@@ -145,8 +155,10 @@ fn dock_menu_custom_order_visibility_and_live_checks_survive_a_locale_change() {
         *shown = false;
     }
     let menu = build_dock_menu(UiLocale::ZhCn, &saved, DockMenuState::default());
-    assert_eq!(menu.len(), 1);
+    assert_eq!(menu.len(), 4);
     assert_eq!(menu[0].effective_id(false), Some("shell:dock_preferences"));
+    assert_eq!(menu[2].effective_id(false), Some("dock:restart_nanodock"));
+    assert_eq!(menu[3].effective_id(false), Some("dock:quit_nanodock"));
 }
 
 #[test]

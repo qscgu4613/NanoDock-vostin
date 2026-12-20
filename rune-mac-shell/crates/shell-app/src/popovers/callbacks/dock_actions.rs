@@ -88,7 +88,7 @@ fn handle_dock_entry_action(action_id: &str, runtime: &Arc<ShellRuntime>) -> boo
             );
         }
     } else if let Some(app_id) = action_id.strip_prefix("dock:new_window:") {
-        if runtime.open_managed_window(app_id) {
+        if runtime.open_new_managed_window(app_id) {
             return true;
         }
         if let Some(entry) = lookup_entry(app_id) {
@@ -96,7 +96,7 @@ fn handle_dock_entry_action(action_id: &str, runtime: &Arc<ShellRuntime>) -> boo
             if shell_win32::icons::dock_art::is_file_manager(&entry)
                 && runtime.should_route_dock_finder_to_files()
             {
-                runtime.open_files(None);
+                runtime.open_new_files(None);
                 return true;
             }
             let target = crate::os_services::AppTargetSpec {
@@ -295,6 +295,14 @@ fn handle_dock_terminate_action(action_id: &str, runtime: &Arc<ShellRuntime>) {
 }
 
 pub(super) fn dispatch_dock_context_action(action_id: &str, runtime: &Arc<ShellRuntime>) {
+    if action_id == "dock:restart_nanodock" {
+        runtime.request_user_restart();
+        return;
+    }
+    if action_id == "dock:safe_quit_nanodock" || action_id == "dock:quit_nanodock" {
+        runtime.request_user_quit();
+        return;
+    }
     if let Some(hwnd_str) = action_id.strip_prefix("dock:focus:") {
         handle_dock_focus_action(hwnd_str, runtime);
         return;

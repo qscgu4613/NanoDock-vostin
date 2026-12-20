@@ -10,11 +10,12 @@ use shell_ui::{
     StageManagerConfig, StageWindowRecord,
 };
 use shell_win32::read_apps_use_light_theme;
-use windows::Win32::Foundation::{HWND, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetWindowRect, IsIconic, IsWindow, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetWindowPos,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsWindow, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SendMessageTimeoutW, SetWindowPos,
 };
 
 use super::bus::{BusEvent, rect_phys_to_dip};
@@ -64,6 +65,8 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
             rebuild_topology_and_hosts(st);
             if st.engine.config.enabled {
                 sync_all_windows_initial(st);
+                let eff = st.engine.enable_all();
+                apply_effects(st, eff);
             }
             st.mark_all_monitors_dirty();
         }
@@ -110,9 +113,17 @@ pub(super) fn handle_bus_event(st: &mut OrchestratorState, ev: BusEvent) {
                 && !st.engine.is_tracked(hwnd)
                 && !st.engine.is_self_mutated(hwnd, now_ms)
             {
-                handle_win_show(st, hwnd);
+                handle_win_show_with_focus(st, hwnd, true);
             }
-            let eff = st.engine.on_external_foreground(hwnd, now_ms);
+            let is_cloaked = st.cloaks.contains(hwnd);
+            let eff = st
+                .engine
+                .on_external_foreground_with_cloak_hint(hwnd, now_ms, is_cloaked);
+            for e in &eff {
+                if let StageEffect::ShowWindowGroup { monitor, .. } = e {
+                    st.flights.cancel_incoming_for_monitor(monitor);
+                }
+            }
             apply_effects(st, eff);
             st.mark_all_monitors_dirty();
         }
@@ -240,20 +251,27 @@ fn handle_interaction_bus_event(st: &mut OrchestratorState, ev: BusEvent, now_ms
                 dismiss_popovers_now(st);
             }
         }
-        BusEvent::ExternalPointerClick { pt_phys, move_px, .. } => {
+        BusEvent::ExternalPointerClick { pt_phys, target_hwnd, move_px } => {
+            if is_desktop_icon_selected_on_click(target_hwnd) {
+                return;
+            }
             if let Some(dev) = monitor_for_phys_point(st, pt_phys) {
                 let eff = st.engine.on_desktop_wallpaper_click(&dev, move_px);
-                apply_effects(st, eff);
-                st.handle.notify_desktop_revealed();
-                st.mark_monitor_dirty(&dev);
+                if !eff.is_empty() {
+                    apply_effects(st, eff);
+                    st.handle.notify_desktop_revealed();
+                    st.mark_monitor_dirty(&dev);
+                }
             }
         }
         BusEvent::DesktopWallpaperClick { mon_idx, move_px } => {
             if let Some(dev) = st.topo.get(mon_idx).map(|m| m.device.clone()) {
                 let eff = st.engine.on_desktop_wallpaper_click(&dev, move_px);
-                apply_effects(st, eff);
-                st.handle.notify_desktop_revealed();
-                st.mark_monitor_dirty(&dev);
+                if !eff.is_empty() {
+                    apply_effects(st, eff);
+                    st.handle.notify_desktop_revealed();
+                    st.mark_monitor_dirty(&dev);
+                }
             }
         }
         BusEvent::DockAppClick { monitor, app_key, alt_held } => {
@@ -398,7 +416,41 @@ pub(super) fn monitor_for_phys_point(st: &OrchestratorState, pt: (i32, i32)) -> 
         .map(|m| m.device.clone())
 }
 
+/// Returns `true` when `target_hwnd` is the Explorer desktop `SysListView32` and at least one
+/// desktop icon is selected on button-up (meaning the user clicked an icon, not blank wallpaper).
+fn is_desktop_icon_selected_on_click(target_hwnd: isize) -> bool {
+    const LVM_GETSELECTEDCOUNT: u32 = 0x1032;
+    if target_hwnd == 0 {
+        return false;
+    }
+    let hwnd = HWND(target_hwnd as *mut c_void);
+    let mut cls_buf = [0u16; 32];
+    let len = unsafe { GetClassNameW(hwnd, &mut cls_buf) };
+    if len <= 0
+        || !String::from_utf16_lossy(&cls_buf[..len as usize]).eq_ignore_ascii_case("SysListView32")
+    {
+        return false;
+    }
+    let mut sel_count: usize = 0;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            LVM_GETSELECTEDCOUNT,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            15,
+            Some(&mut sel_count),
+        )
+    };
+    ok.0 != 0 && sel_count > 0
+}
+
 pub(super) fn handle_win_show(st: &mut OrchestratorState, hwnd: isize) {
+    handle_win_show_with_focus(st, hwnd, false);
+}
+
+fn handle_win_show_with_focus(st: &mut OrchestratorState, hwnd: isize, force_foreground: bool) {
     if !st.engine.config.enabled {
         return;
     }
@@ -421,8 +473,25 @@ pub(super) fn handle_win_show(st: &mut OrchestratorState, hwnd: isize) {
     {
         let mon = rec.monitor_device.clone();
         let is_unminimized = !rec.is_minimized;
+        let is_foreground = if force_foreground {
+            true
+        } else {
+            let fg = unsafe { GetForegroundWindow() };
+            let fg_raw = fg.0 as isize;
+            if fg_raw == hwnd {
+                true
+            } else if fg_raw != 0 && rec.owner_pid != 0 {
+                let mut fg_pid = 0u32;
+                unsafe {
+                    let _ = GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+                }
+                fg_pid == rec.owner_pid
+            } else {
+                false
+            }
+        };
         register_record_bookkeeping(st, &rec);
-        let eff = st.engine.upsert_window(rec);
+        let eff = st.engine.upsert_window_with_focus(rec, is_foreground);
         apply_effects(st, eff);
 
         // If a background window was externally restored onto the visible desktop (e.g., via tray
@@ -436,7 +505,9 @@ pub(super) fn handle_win_show(st: &mut OrchestratorState, hwnd: isize) {
             && !st.engine.is_self_mutated(hwnd, now_ms)
             && !st.flights.flying_hwnds().contains(&hwnd)
         {
-            let fg_eff = st.engine.on_external_foreground(hwnd, now_ms);
+            let fg_eff = st
+                .engine
+                .on_external_foreground_with_cloak_hint(hwnd, now_ms, false);
             apply_effects(st, fg_eff);
         }
         st.mark_monitor_dirty(&mon);
@@ -797,9 +868,23 @@ pub(super) fn process_flight_arrivals(
     } = tick_out;
     let now_ms = now_epoch_ms();
     for (mon, in_hwnds) in arrived_in_by_mon {
-        if !in_hwnds.is_empty() {
+        // Defensive guard against mid-flight interruption: only reveal arrived windows that still
+        // belong to `ws.active_stage` (any superseded window stays cloaked cleanly).
+        let still_active_in: Vec<isize> = st
+            .engine
+            .workspaces
+            .get(&mon)
+            .and_then(|ws| ws.active_stage.and_then(|aid| ws.groups.get(&aid)))
+            .map(|g| {
+                in_hwnds
+                    .into_iter()
+                    .filter(|&h| g.contains_hwnd(h))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !still_active_in.is_empty() {
             let (ordered_hwnds, focus) =
-                super::flight_ctrl::resolve_landing_zorder_and_focus(&st.engine, &mon, &in_hwnds);
+                super::flight_ctrl::resolve_landing_zorder_and_focus(&st.engine, &mon, &still_active_in);
             st.engine.on_flight_landing(&mon, &ordered_hwnds, now_ms);
             reveal_incoming_group_atomically(
                 &ordered_hwnds,

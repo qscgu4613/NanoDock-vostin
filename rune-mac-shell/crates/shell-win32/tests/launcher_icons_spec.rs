@@ -28,9 +28,17 @@ use shell_win32::indexer::{
 use shell_win32::tray::encode_rgba_png_wic;
 use shell_win32::ComGuard;
 
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-use windows::core::{HSTRING, Interface};
+use windows::core::{GUID, HSTRING, Interface};
+
+const TEST_PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0x9F4C_2855_9F79_4B39_A8D0_E1D4_2DE1_D5F3),
+    pid: 5,
+};
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -793,5 +801,69 @@ fn icon_normalize_handles_branch_a_modern_and_medium_65_to_95_without_white_bord
     assert!(
         mid_w >= 216,
         "medium 76x76 icon must crop whitespace and fill ~224px squircle (never shrink), got {mid_w}px"
+    );
+}
+
+#[test]
+fn scan_app_roots_does_not_leak_aumid_across_subsequent_lnk_shortcuts() {
+    let tmp = TempDirGuard::new("lnk-aumid-isolation");
+    let programs = tmp.path().join("Programs");
+    let apps_dir = tmp.path().join("Apps");
+    fs::create_dir_all(&programs).unwrap();
+    fs::create_dir_all(&apps_dir).unwrap();
+
+    let exe_a = apps_dir.join("AlphaTool.exe");
+    let exe_b = apps_dir.join("BetaApp.exe");
+    let exe_c = apps_dir.join("GammaApp.exe");
+    fs::write(&exe_a, b"MZ").unwrap();
+    fs::write(&exe_b, b"MZ").unwrap();
+    fs::write(&exe_c, b"MZ").unwrap();
+
+    let lnk_a = programs.join("01_AlphaTool.lnk");
+    let lnk_b = programs.join("02_BetaApp.lnk");
+    let lnk_c = programs.join("03_GammaApp.lnk");
+
+    // 01_AlphaTool.lnk carries an explicit PKEY_AppUserModel_ID, while 02_BetaApp.lnk and
+    // 03_GammaApp.lnk do not. Scanning them in sorted order must NEVER leak Alpha's AUMID onto
+    // Beta or Gamma (regression test against reusing a single `IShellLinkW` COM instance).
+    {
+        let _com = ComGuard::init_sta();
+        let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }
+            .expect("CoCreateInstance(ShellLink)");
+        let target_w = HSTRING::from(exe_a.as_os_str());
+        unsafe { link.SetPath(&target_w) }.expect("IShellLinkW::SetPath");
+        let store: IPropertyStore = link.cast().expect("cast IPropertyStore");
+        let pv = PROPVARIANT::from("Vendor.AlphaTool.App");
+        unsafe { store.SetValue(&TEST_PKEY_APP_USER_MODEL_ID, &pv) }.expect("SetValue(AUMID)");
+        unsafe { store.Commit() }.expect("IPropertyStore::Commit");
+        let persist: IPersistFile = link.cast().expect("cast IPersistFile");
+        let save_w = HSTRING::from(lnk_a.as_os_str());
+        unsafe { persist.Save(&save_w, true) }.expect("IPersistFile::Save");
+    }
+    create_real_lnk(&lnk_b, &exe_b, "", None);
+    create_real_lnk(&lnk_c, &exe_c, "", None);
+
+    let entries = scan_app_roots(&[AppScanRoot::common_programs(programs)]);
+    let alpha = entries
+        .iter()
+        .find(|e| e.title == "01_AlphaTool")
+        .expect("01_AlphaTool must be indexed");
+    let beta = entries
+        .iter()
+        .find(|e| e.title == "02_BetaApp")
+        .expect("02_BetaApp must be indexed");
+    let gamma = entries
+        .iter()
+        .find(|e| e.title == "03_GammaApp")
+        .expect("03_GammaApp must be indexed");
+
+    assert_eq!(alpha.aumid.as_deref(), Some("Vendor.AlphaTool.App"));
+    assert_eq!(
+        beta.aumid, None,
+        "02_BetaApp must not inherit 01_AlphaTool's AUMID"
+    );
+    assert_eq!(
+        gamma.aumid, None,
+        "03_GammaApp must not inherit 01_AlphaTool's AUMID"
     );
 }

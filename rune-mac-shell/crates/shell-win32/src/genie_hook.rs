@@ -8,6 +8,8 @@ mod snapshot;
 mod snapshot_cache;
 #[path = "genie_hook_support/window_rect.rs"]
 mod window_rect;
+#[path = "genie_hook_support/win_e_fsm.rs"]
+mod win_e_fsm;
 #[path = "genie_hook_support/win_e_state.rs"]
 mod win_e_state;
 #[path = "genie_hook_support/win_start_state.rs"]

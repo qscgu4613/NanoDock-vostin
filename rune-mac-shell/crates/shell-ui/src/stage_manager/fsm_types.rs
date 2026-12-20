@@ -12,6 +12,9 @@ pub const STAGE_SIDEBAR_MAX_VISIBLE_GROUPS: usize = 6;
 pub const STAGE_SELF_MUTATION_GUARD_MS: u64 = 150;
 /// Extended self-mutation echo suppression window armed at flight launch (`650 ms`).
 pub const STAGE_FLIGHT_START_GUARD_MS: u64 = 650;
+/// Short OS focus-bounce guard (`120 ms`) right after flight launch while outgoing windows cloak;
+/// genuine external `Alt+Tab` / hotkey switches after this window interrupt ongoing flights cleanly.
+pub const STAGE_FLIGHT_INTERRUPT_GUARD_MS: u64 = 120;
 /// Renewal self-mutation echo suppression window armed on flight landing before `SetForegroundWindow` (`300 ms`).
 pub const STAGE_FLIGHT_LANDING_GUARD_MS: u64 = 300;
 /// Drag-out distance threshold (`> 36.0 DIP`) detaching/merging a sidebar group.
@@ -27,10 +30,10 @@ pub type StageId = u64;
 /// Expansion & 3D spatial transition mode for sidebar multi-window groups (1:1 with HTML simulator).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum StageAnimMode {
-    /// macOS restrained 3D parallax micro-expansion (`expandOnHover = false`).
-    Native,
-    /// Horizontal linear strip fan-out (`expandOnHover = true`, default).
+    /// macOS restrained 3D parallax micro-expansion (`expandOnHover = false`, default).
     #[default]
+    Native,
+    /// Horizontal linear strip fan-out (`expandOnHover = true`).
     Strip,
     /// Progressive 3D arc fan-out with stepped pitch/Y offsets (`arcAmp = 1.35`).
     Arc,
@@ -150,7 +153,7 @@ impl Default for StageManagerConfig {
             click_wallpaper_to_reveal_desktop: true,
             group_same_app_windows_together: true,
             force_left_on_all_monitors: false,
-            anim_mode: StageAnimMode::Strip,
+            anim_mode: StageAnimMode::Native,
             spring_preset: StageSpringPreset::Apple,
         }
     }

@@ -128,6 +128,9 @@ impl FilesWindowController {
                     if request_id == self.quick_look_request_id {
                         state.quick_look.preview_kind = QuickLookPreviewKind::Meta { detail: error };
                     }
+                    if request_id == self.inline_preview_request_id {
+                        state.inline_preview = None;
+                    }
                 }
                 FilesEvent::TransferUpdated(progress) => {
                     let status = map_transfer_progress(&progress, self.locale);
@@ -293,6 +296,7 @@ impl FilesWindowController {
         } else {
             self.sync_pane_tab_into_ui(pane_idx, tab_idx, state);
         }
+        self.sync_inline_preview(state);
     }
 
     fn clear_loading_for_generation(&mut self, generation: u64, state: &mut NanoFilesState) {
@@ -328,42 +332,74 @@ impl FilesWindowController {
         state: &mut NanoFilesState,
         self_weak: &Weak<Mutex<Self>>,
     ) {
-        if request_id != self.quick_look_request_id {
+        let matches_ql = request_id == self.quick_look_request_id && state.quick_look.visible;
+        let matches_inline = request_id == self.inline_preview_request_id
+            || (self.inline_preview_path.as_ref() == Some(&path)
+                && (self.view_mode == FilesViewMode::Columns || state.inspector_visible));
+        if !matches_ql && !matches_inline {
             return;
         }
+        let path_str = path.to_string_lossy().into_owned();
         if let PreviewContent::Image { width, height, .. } = &content {
             let cached = self.thumb_pixels.get(&path).cloned();
-            state.quick_look.preview_kind = QuickLookPreviewKind::Image(cached, *width, *height);
+            if matches_ql {
+                state.quick_look.preview_kind =
+                    QuickLookPreviewKind::Image(cached.clone(), *width, *height);
+            }
+            if matches_inline {
+                state.inline_preview = Some((
+                    path_str.clone(),
+                    QuickLookPreviewKind::Image(cached, *width, *height),
+                ));
+            }
             let handle = self.handle.clone();
             let weak = Weak::clone(self_weak);
             let w = *width;
             let h = *height;
+            let decoded_path = path.clone();
             crate::os_services::thread_pool::submit_mta(move || {
-                if let Ok(decoded) = decode_photo_file_rgba(&path, 960) {
+                if let Ok(decoded) = decode_photo_file_rgba(&decoded_path, 960) {
                     let px = Pixels::from_rgba(decoded.width, decoded.height, decoded.rgba);
                     handle.update(move |st, _| {
-                        let still_matches = weak
+                        let (still_ql, still_inline) = weak
                             .upgrade()
                             .and_then(|arc| {
-                                arc.lock()
-                                    .ok()
-                                    .map(|c| c.quick_look_request_id == request_id)
+                                arc.lock().ok().map(|c| {
+                                    let ql_ok = c.quick_look_request_id == request_id;
+                                    let inline_ok = c.inline_preview_request_id == request_id
+                                        || c.inline_preview_path.as_ref() == Some(&decoded_path);
+                                    (ql_ok, inline_ok)
+                                })
                             })
-                            .unwrap_or(false);
-                        if still_matches && st.quick_look.visible {
-                            let (real_w, real_h) = if w > 0 && h > 0 {
-                                (w, h)
-                            } else {
-                                (decoded.width, decoded.height)
-                            };
+                            .unwrap_or((false, false));
+                        let (real_w, real_h) = if w > 0 && h > 0 {
+                            (w, h)
+                        } else {
+                            (decoded.width, decoded.height)
+                        };
+                        if still_ql && st.quick_look.visible {
                             st.quick_look.preview_kind =
-                                QuickLookPreviewKind::Image(Some(px), real_w, real_h);
+                                QuickLookPreviewKind::Image(Some(px.clone()), real_w, real_h);
+                        }
+                        if still_inline
+                            && (st.view_mode == FilesViewMode::Columns || st.inspector_visible)
+                        {
+                            st.inline_preview = Some((
+                                path_str,
+                                QuickLookPreviewKind::Image(Some(px), real_w, real_h),
+                            ));
                         }
                     });
                 }
             });
         } else {
-            state.quick_look.preview_kind = map_preview_content(&content, self.locale, None);
+            let kind = map_preview_content(&content, self.locale, None);
+            if matches_ql {
+                state.quick_look.preview_kind = kind.clone();
+            }
+            if matches_inline {
+                state.inline_preview = Some((path_str, kind));
+            }
         }
     }
 

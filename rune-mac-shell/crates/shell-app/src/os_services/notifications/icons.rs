@@ -97,6 +97,51 @@ fn extract_shell_aumid_icon_straight_rgba(aumid: &str) -> Option<NotificationIco
     None
 }
 
+fn is_windows_security_identifier(id: &str) -> bool {
+    let lower = id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower.contains("sechealthui")
+        || lower.contains("securityhealth")
+        || lower.contains("windowsdefender")
+        || lower.contains("windows.defender")
+        || lower.contains("securityandmaintenance")
+        || lower.contains("windows security")
+        || id.contains("安全中心")
+}
+
+/// Extracts the real Windows Security shield icon from the local OS (`Microsoft.SecHealthUI`
+/// UWP/MSIX package on Windows 11, legacy `Microsoft.Windows.SecHealthUI`, or
+/// `%SystemRoot%\System32\SecurityHealthSystray.exe`) so Windows Security notifications render
+/// their authentic icon instead of a single-letter `"S"` fallback badge.
+fn extract_windows_security_icon_straight_rgba() -> Option<NotificationIconPixels> {
+    const AUMID_CANDIDATES: &[&str] = &[
+        "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI",
+        "Microsoft.Windows.SecHealthUI_cw5n1h2txyewy!SecHealthUI",
+    ];
+    for aumid in AUMID_CANDIDATES {
+        let virtual_path = PathBuf::from(format!(r"shell:AppsFolder\{aumid}"));
+        if let Ok(icon) = extract_icon_from_path(&virtual_path, NOTIFICATION_ICON_PX) {
+            let straight = icon.to_straight_rgba();
+            return Some((icon.width, icon.height, straight));
+        }
+    }
+    let sys_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    for exe in ["SecurityHealthSystray.exe", "SecurityHealthUI.exe"] {
+        let path = sys_root.join("System32").join(exe);
+        if path.is_file()
+            && let Ok(icon) = extract_icon_from_path(&path, NOTIFICATION_ICON_PX)
+        {
+            let straight = icon.to_straight_rgba();
+            return Some((icon.width, icon.height, straight));
+        }
+    }
+    None
+}
+
 pub(super) fn resolve_notification_icon_on_mta(
     icon_key: &str,
     logo_override_path: Option<&str>,
@@ -113,6 +158,10 @@ pub(super) fn resolve_notification_icon_on_mta(
         return Some(cached);
     }
 
+    let is_win_sec = is_windows_security_identifier(app_id)
+        || parent_id.is_some_and(is_windows_security_identifier)
+        || is_windows_security_identifier(icon_key);
+
     let resolved = logo_override_path
         .and_then(load_image_file_straight_rgba)
         .or_else(|| {
@@ -125,11 +174,48 @@ pub(super) fn resolve_notification_icon_on_mta(
                 .and_then(|d| extract_app_display_logo_straight_rgba_on_mta(d, NOTIFICATION_ICON_PX))
         })
         .or_else(|| extract_shell_aumid_icon_straight_rgba(app_id))
-        .or_else(|| parent_id.and_then(extract_shell_aumid_icon_straight_rgba));
+        .or_else(|| parent_id.and_then(extract_shell_aumid_icon_straight_rgba))
+        .or_else(|| is_win_sec.then(extract_windows_security_icon_straight_rgba).flatten());
 
     // Cache positive hits only so transiently unreadable/empty avatar files can resolve on retry.
     if let Some(ref hit) = resolved {
         cache_store_icon(effective_cache_key, hit.clone());
     }
     resolved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_security_identifier_matches_modern_and_legacy_toast_aumids() {
+        assert!(is_windows_security_identifier("Windows.SystemToast.SecurityAndMaintenance"));
+        assert!(is_windows_security_identifier("Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI"));
+        assert!(is_windows_security_identifier("Microsoft.Windows.SecHealthUI_cw5n1h2txyewy!SecHealthUI"));
+        assert!(is_windows_security_identifier("Windows.Defender.SecurityCenter"));
+        assert!(is_windows_security_identifier("SecurityHealth"));
+        assert!(is_windows_security_identifier("Windows 安全中心"));
+        assert!(!is_windows_security_identifier("NanoDock.Bluetooth"));
+        assert!(!is_windows_security_identifier("com.tencent.xin"));
+    }
+
+    #[test]
+    fn windows_security_notification_resolves_real_non_empty_icon_on_windows() {
+        let icon = resolve_notification_icon_on_mta(
+            "windows.systemtoast.securityandmaintenance",
+            None,
+            None,
+            None,
+            "Windows.SystemToast.SecurityAndMaintenance",
+            None,
+        )
+        .expect("Windows Security real shield icon should resolve on Windows");
+        assert_eq!(icon.0, NOTIFICATION_ICON_PX);
+        assert_eq!(icon.1, NOTIFICATION_ICON_PX);
+        assert!(
+            icon.2.as_chunks::<4>().0.iter().any(|px| px[3] > 16),
+            "Windows Security icon should have visible non-transparent pixels"
+        );
+    }
 }

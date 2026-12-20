@@ -17,7 +17,7 @@ pub use immersive::{
     query_immersive_hide_snapshot,
 };
 pub use monitor_modes::{
-    MonitorWindowMode, MonitorWindowProbe, MonitorWindowSnapshot, classify_monitor_window_modes,
+    MonitorWindowMode, MonitorWindowProbe, MonitorWindowSnapshot, FullscreenWatch, classify_monitor_window_modes,
     query_monitor_window_modes, query_monitor_window_modes_with_maximized, query_monitor_window_snapshot,
 };
 pub use predicates::{

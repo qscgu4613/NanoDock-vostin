@@ -141,7 +141,8 @@ impl DragFreezeSession {
             return DragFreezeSampleOutcome::NoOp;
         }
         let matched_dz = self.drop_zones.iter().find(|dz| {
-            cursor_phys.0 >= dz.drop_zone_x_min_px
+            !self.frozen_occluded.get(&dz.device).copied().unwrap_or(false)
+                && cursor_phys.0 >= dz.drop_zone_x_min_px
                 && cursor_phys.0 <= dz.drop_zone_x_max_px
                 && cursor_phys.1 >= dz.drop_zone_y_min_px
                 && cursor_phys.1 <= dz.drop_zone_y_max_px
@@ -186,19 +187,20 @@ impl DragFreezeSession {
                 dz.scale,
             )
         };
-        if dz.device == self.monitor && self.in_snap_band && self.target_slot == next_slot {
+        let next_in_band = next_slot.is_some();
+        if dz.device == self.monitor && self.in_snap_band == next_in_band && self.target_slot == next_slot {
             return DragFreezeSampleOutcome::NoOp;
         }
 
         let prev_monitor = self.monitor.clone();
         self.monitor = dz.device.clone();
-        self.in_snap_band = true;
+        self.in_snap_band = next_in_band;
         self.target_slot = next_slot;
         self.redraw_requests += 1;
         DragFreezeSampleOutcome::SidebarHighlightChanged {
             prev_monitor,
             next_monitor: dz.device.clone(),
-            in_snap_band: true,
+            in_snap_band: next_in_band,
             target_slot: next_slot,
         }
     }
@@ -290,7 +292,10 @@ pub(super) fn handle_move_size_start(st: &mut OrchestratorState, hwnd: isize) {
         .topo
         .iter()
         .map(|m| {
-            let occ = is_sidebar_occluded(&active_stage_rects(st, &m.device), m.work_rect_dip, m.edge);
+            let wake_open = st.wake_expanded.get(&m.device).copied().unwrap_or(false);
+            let occ = !st.engine.config.show_recent_apps_sidebar
+                || (is_sidebar_occluded(&active_stage_rects(st, &m.device), m.work_rect_dip, m.edge)
+                    && !wake_open);
             (m.device.clone(), occ)
         })
         .collect();
@@ -411,8 +416,12 @@ pub(super) fn handle_move_size_end(st: &mut OrchestratorState, hwnd: isize) {
     let topo_opt = st.topo.iter().find(|m| m.device == dst_mon).cloned();
     let scale = topo_opt.as_ref().map_or(rec.dpi_scale, |m| m.scale).max(0.5);
     let is_resizing = ext_opt.as_ref().is_some_and(|e| e.intent == DragIntent::BorderResize);
-    let (in_snap_band, target_slot) = match (has_pt, is_resizing, topo_opt.as_ref()) {
-        (true, false, Some(topo)) => {
+    let sidebar_was_visible = st.engine.config.show_recent_apps_sidebar
+        && !ext_opt
+            .as_ref()
+            .is_some_and(|e| e.frozen_occluded.get(&dst_mon).copied().unwrap_or(false));
+    let (in_snap_band, target_slot) = match (has_pt, is_resizing, sidebar_was_visible, topo_opt.as_ref()) {
+        (true, false, true, Some(topo)) => {
             let (band_px, slots_screen_px) = sidebar_screen_hit_boxes_px(st, topo);
             let in_band =
                 pt.x >= band_px.0 && pt.x <= band_px.2 && pt.y >= band_px.1 && pt.y <= band_px.3;
@@ -421,7 +430,9 @@ pub(super) fn handle_move_size_end(st: &mut OrchestratorState, hwnd: isize) {
             } else {
                 None
             };
-            (in_band, slot)
+            // Only absorb a dropped window when the cursor actually lands on a visible sidebar
+            // slot — never hijack left-half desktop placement or Windows Aero Snap Left!
+            (slot.is_some(), slot)
         }
         _ => (false, None),
     };

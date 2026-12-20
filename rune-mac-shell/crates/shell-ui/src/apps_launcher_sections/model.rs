@@ -232,6 +232,7 @@ pub enum LauncherSortMode {
 /// Actions in the Launchpad search-bar rightmost `⋮` menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LauncherToolbarAction {
+    AddApps,
     AutoOrganize,
     SortByName,
     SortByDateAdded,
@@ -255,6 +256,253 @@ pub enum StartMenuAction {
     SignOut,
 }
 
+/// Browsing layout mode for the Nano Start Menu "All Apps" area (`Grid`, `Grouped`, `List`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StartMenuViewMode {
+    #[default]
+    Grid,
+    Grouped,
+    List,
+}
+
+impl StartMenuViewMode {
+    pub const ALL: [Self; 3] = [Self::Grid, Self::Grouped, Self::List];
+
+    #[inline]
+    pub const fn from_pref(raw: u32) -> Self {
+        match raw {
+            1 => Self::Grouped,
+            2 => Self::List,
+            _ => Self::Grid,
+        }
+    }
+
+    #[inline]
+    pub const fn to_pref(self) -> u32 {
+        match self {
+            Self::Grid => 0,
+            Self::Grouped => 1,
+            Self::List => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn key_suffix(self) -> &'static str {
+        match self {
+            Self::Grid => "grid",
+            Self::Grouped => "grouped",
+            Self::List => "list",
+        }
+    }
+
+    #[inline]
+    pub const fn label(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::Grid, UiLocale::ZhCn) => "网格",
+            (Self::Grid, UiLocale::ZhTw | UiLocale::ZhHk) => "格狀",
+            (Self::Grid, UiLocale::EnUs) => "Grid",
+            (Self::Grouped, UiLocale::ZhCn) => "分组",
+            (Self::Grouped, UiLocale::ZhTw | UiLocale::ZhHk) => "分組",
+            (Self::Grouped, UiLocale::EnUs) => "Category",
+            (Self::List, UiLocale::ZhCn) => "列表",
+            (Self::List, UiLocale::ZhTw | UiLocale::ZhHk) => "清單",
+            (Self::List, UiLocale::EnUs) => "List",
+        }
+    }
+}
+
+/// Top filter tab inside the Nano Start Menu local search results view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StartSearchScope {
+    #[default]
+    All,
+    Apps,
+    Files,
+    Settings,
+    Commands,
+}
+
+impl StartSearchScope {
+    pub const ALL: [Self; 5] = [
+        Self::All,
+        Self::Apps,
+        Self::Files,
+        Self::Settings,
+        Self::Commands,
+    ];
+
+    #[inline]
+    pub const fn key_suffix(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Apps => "apps",
+            Self::Files => "files",
+            Self::Settings => "settings",
+            Self::Commands => "commands",
+        }
+    }
+
+    #[inline]
+    pub const fn label(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::All, UiLocale::ZhCn) => "全部",
+            (Self::All, UiLocale::ZhTw | UiLocale::ZhHk) => "全部",
+            (Self::All, UiLocale::EnUs) => "All",
+            (Self::Apps, UiLocale::ZhCn) => "应用",
+            (Self::Apps, UiLocale::ZhTw | UiLocale::ZhHk) => "應用",
+            (Self::Apps, UiLocale::EnUs) => "Apps",
+            (Self::Files, UiLocale::ZhCn) => "文档与文件",
+            (Self::Files, UiLocale::ZhTw | UiLocale::ZhHk) => "文件與檔案",
+            (Self::Files, UiLocale::EnUs) => "Files",
+            (Self::Settings, UiLocale::ZhCn) => "系统设置",
+            (Self::Settings, UiLocale::ZhTw | UiLocale::ZhHk) => "系統設定",
+            (Self::Settings, UiLocale::EnUs) => "Settings",
+            (Self::Commands, UiLocale::ZhCn) => "命令与换算",
+            (Self::Commands, UiLocale::ZhTw | UiLocale::ZhHk) => "命令與換算",
+            (Self::Commands, UiLocale::EnUs) => "Commands",
+        }
+    }
+
+    #[inline]
+    pub const fn matches_kind(self, kind: StartSearchResultKind) -> bool {
+        match self {
+            Self::All => true,
+            Self::Apps => matches!(
+                kind,
+                StartSearchResultKind::App | StartSearchResultKind::OpenWindow
+            ),
+            Self::Files => matches!(
+                kind,
+                StartSearchResultKind::File | StartSearchResultKind::Folder
+            ),
+            Self::Settings => matches!(kind, StartSearchResultKind::Setting),
+            Self::Commands => matches!(
+                kind,
+                StartSearchResultKind::Command | StartSearchResultKind::Calculator
+            ),
+        }
+    }
+}
+
+/// Semantic kind of one local search hit in the Nano Start Menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StartSearchResultKind {
+    App,
+    OpenWindow,
+    Setting,
+    File,
+    Folder,
+    Command,
+    Calculator,
+}
+
+impl StartSearchResultKind {
+    #[inline]
+    pub const fn badge_label(self, locale: UiLocale) -> &'static str {
+        match (self, locale) {
+            (Self::App, UiLocale::ZhCn) => "应用",
+            (Self::App, UiLocale::ZhTw | UiLocale::ZhHk) => "應用程式",
+            (Self::App, UiLocale::EnUs) => "App",
+            (Self::OpenWindow, UiLocale::ZhCn) => "已打开窗口",
+            (Self::OpenWindow, UiLocale::ZhTw | UiLocale::ZhHk) => "已開啟視窗",
+            (Self::OpenWindow, UiLocale::EnUs) => "Open Window",
+            (Self::Setting, UiLocale::ZhCn) => "系统设置",
+            (Self::Setting, UiLocale::ZhTw | UiLocale::ZhHk) => "系統設定",
+            (Self::Setting, UiLocale::EnUs) => "Setting",
+            (Self::File, UiLocale::ZhCn) => "文件",
+            (Self::File, UiLocale::ZhTw | UiLocale::ZhHk) => "檔案",
+            (Self::File, UiLocale::EnUs) => "File",
+            (Self::Folder, UiLocale::ZhCn) => "文件夹",
+            (Self::Folder, UiLocale::ZhTw | UiLocale::ZhHk) => "資料夾",
+            (Self::Folder, UiLocale::EnUs) => "Folder",
+            (Self::Command, UiLocale::ZhCn) => "运行命令",
+            (Self::Command, UiLocale::ZhTw | UiLocale::ZhHk) => "執行命令",
+            (Self::Command, UiLocale::EnUs) => "Command",
+            (Self::Calculator, UiLocale::ZhCn) => "计算与换算",
+            (Self::Calculator, UiLocale::ZhTw | UiLocale::ZhHk) => "計算與換算",
+            (Self::Calculator, UiLocale::EnUs) => "Calculator",
+        }
+    }
+}
+
+/// Action triggered on a Nano Start Menu local search result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartSearchAction {
+    Open,
+    RunAsAdmin,
+    OpenLocation,
+    CopyText,
+    TogglePin,
+    ToggleStartPin,
+    Properties,
+    Uninstall,
+}
+
+/// One rich local search result rendered inside the Nano Start Menu search view.
+#[derive(Clone)]
+pub struct StartSearchItem {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub detail_path: String,
+    pub kind: StartSearchResultKind,
+    pub is_pinned: bool,
+    pub is_start_pinned: bool,
+    pub can_run_as_admin: bool,
+    pub can_open_location: bool,
+    pub can_pin: bool,
+    pub can_start_pin: bool,
+    pub can_properties: bool,
+    pub can_uninstall: bool,
+    pub copy_payload: Option<String>,
+    pub icon: Pixels,
+    pub gpu_icon: MipmapIconHandle,
+    pub has_icon: bool,
+}
+
+impl StartSearchItem {
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        kind: StartSearchResultKind,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            subtitle: subtitle.into(),
+            detail_path: String::new(),
+            kind,
+            is_pinned: false,
+            is_start_pinned: false,
+            can_run_as_admin: false,
+            can_open_location: false,
+            can_pin: false,
+            can_start_pin: false,
+            can_properties: false,
+            can_uninstall: false,
+            copy_payload: None,
+            icon: Pixels::new(),
+            gpu_icon: MipmapIconHandle::new(),
+            has_icon: false,
+        }
+    }
+
+    pub fn set_gpu_icon(&mut self, handle: MipmapIconHandle) {
+        if handle.generation() > 0 {
+            self.gpu_icon = handle;
+            self.has_icon = true;
+        }
+    }
+}
+
+/// Synchronous Nano Start Menu unified local search callback.
+pub type StartMenuSearchSyncCallback = Arc<dyn Fn(&str) -> Vec<StartSearchItem> + Send + Sync>;
+/// Action callback executed on a Nano Start Menu search result `(item_id, action)`.
+pub type StartMenuSearchActionCallback = Arc<dyn Fn(&str, StartSearchAction) + Send + Sync>;
+/// Callback invoked when the user switches Start Menu view mode (`Grid` / `Grouped` / `List`).
+pub type StartMenuViewModeCallback = Arc<dyn Fn(StartMenuViewMode) + Send + Sync>;
+
 /// Callback receiving a string identifier (e.g. launched app ID).
 pub type AppsLauncherStringCallback = Arc<dyn Fn(&str) + Send + Sync>;
 /// Callback invoked when renaming an application `(app_id, new_title)`.
@@ -270,6 +518,9 @@ pub type AppsLauncherSyncQueryCallback =
     Arc<dyn Fn(&str, AppsLauncherCategory) -> Vec<AppsLauncherItem> + Send + Sync>;
 /// Callback invoked with `(app_id, should_pin)` when toggling Pin/Unpin from a tile context menu.
 pub type AppsLauncherPinCallback = Arc<dyn Fn(&str, bool) + Send + Sync>;
+/// Callback invoked with dropped file paths when the user drags `.exe`/`.lnk`/`.url`/`.appref-ms`
+/// files directly onto Nano Start Menu or Launchpad to add custom applications.
+pub type AppsLauncherDropFilesCallback = Arc<dyn Fn(Vec<std::path::PathBuf>) + Send + Sync>;
 /// Zero-argument Apps Launcher callback (e.g. dismiss).
 pub type AppsLauncherSimpleCallback = Arc<dyn Fn() + Send + Sync>;
 /// Callback invoked with the first visible grid item index when scrolling changes the viewport.
@@ -286,6 +537,13 @@ pub struct AppsLauncherCallbacks {
     /// Optional synchronous filter callback updating `filtered_apps` inline on the UI thread before
     /// an immediate `Enter` submit can read stale results.
     pub on_query_or_category_change_sync: Option<AppsLauncherSyncQueryCallback>,
+    /// Optional synchronous unified local search callback for the Nano Start Menu (Apps, Files via
+    /// NanoSearch, Windows Settings, Run Commands, Calculator & Conversions — never web search).
+    pub on_start_search_sync: Option<StartMenuSearchSyncCallback>,
+    /// Action callback for Nano Start Menu search results (`Open`, `RunAsAdmin`, `OpenLocation`, etc.).
+    pub on_start_search_action: Option<StartMenuSearchActionCallback>,
+    /// Fired when the user switches Start Menu browsing mode (`Grid`, `Grouped`, `List`).
+    pub on_view_mode_change: Option<StartMenuViewModeCallback>,
     /// Fired with the activated application's `id` on click or `Enter`.
     pub on_launch_app: Option<AppsLauncherStringCallback>,
     /// Fired with `(app_id, should_pin)` when choosing "Pin to Dock" (`true`) or "Unpin from Dock"
@@ -303,6 +561,8 @@ pub struct AppsLauncherCallbacks {
     pub on_uninstall_app: Option<AppsLauncherStringCallback>,
     /// Fired when selecting an item from the search-bar rightmost `⋮` menu.
     pub on_toolbar_action: Option<AppsLauncherToolbarCallback>,
+    /// Fired when the user drags application/shortcut files directly onto Start Menu or Launchpad.
+    pub on_drop_add_apps: Option<AppsLauncherDropFilesCallback>,
     /// Fired when clicking a Start Menu footer or power-menu action.
     pub on_start_menu_action: Option<StartMenuActionCallback>,
     /// Fired when `Escape` dismisses the Apps Launcher window.

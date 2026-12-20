@@ -126,12 +126,18 @@ pub fn is_tray_menu_align_candidate(ev: &TrayMenuAlignEvent) -> bool {
             && width < ev.max_width_px)
 }
 
+/// Maximum emergency offscreen-above-top rescues per `HWND` in the popup stabilizer guard once
+/// `app_managed = true`, preventing pathological apps from spinning while defeating multi-pass
+/// Electron/Chromium animations that push a menu above `y = 0`.
+const TRAY_OFFSCREEN_TOP_RESCUE_BUDGET: u8 = 12;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TrackedPopupState {
     last_moved_ms: u64,
     moves: u8,
     app_managed: bool,
     is_primary: bool,
+    offscreen_rescues: u8,
 }
 
 /// Deterministic, unit-testable alignment state machine armed for one tray click.
@@ -141,11 +147,15 @@ struct TrackedPopupState {
 /// - First candidate popup (not in `baseline`) is anchored beneath `icon_rect_px` at
 ///   `bar.bottom + 2` inside `work_area_px` on the clicked monitor regardless of where the app
 ///   initially placed it (above MenuBar, off-screen `(0, 0)`, or on another monitor).
+/// - Popups that fire `EVENT_OBJECT_SHOW` while still `0x0` / `< 16x16` (common for Electron /
+///   Chromium `BrowserWindow` menus) are recorded as pending and aligned on their first
+///   materialized `EVENT_OBJECT_LOCATIONCHANGE` inside the discovery window.
 /// - Cascading secondary popups already below `bar.bottom` on the clicked monitor stay beside
 ///   their parent menu; off-monitor or MenuBar-invading submenus are clamped onto the clicked
 ///   monitor below `bar.bottom + 2`.
 /// - Bounded `EVENT_OBJECT_LOCATIONCHANGE` re-correction: at most 2 moves per `HWND` within 300 ms
-///   of our move; after 2 moves the `HWND` is marked `app_managed = true` and never touched again.
+///   of our move (or initial `SHOW`); after 2 moves the `HWND` is marked `app_managed = true` and
+///   never touched again by the FSM.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayMenuMenubarAlignFsm {
     armed_at_ms: u64,
@@ -154,6 +164,7 @@ pub struct TrayMenuMenubarAlignFsm {
     icon_rect_px: ScreenRectPx,
     work_area_px: ScreenRectPx,
     baseline: HashSet<isize>,
+    pending_resize: HashSet<isize>,
     tracked: HashMap<isize, TrackedPopupState>,
     total_moves: usize,
 }
@@ -182,6 +193,7 @@ impl TrayMenuMenubarAlignFsm {
             icon_rect_px: effective_icon,
             work_area_px,
             baseline,
+            pending_resize: HashSet::new(),
             tracked: HashMap::new(),
             total_moves: 0,
         }
@@ -193,14 +205,14 @@ impl TrayMenuMenubarAlignFsm {
         now_ms.saturating_sub(self.armed_at_ms) <= TRAY_CLICK_MENU_ALIGN_WINDOW_MS
     }
 
-    /// `true` while either the initial discovery window OR an active 300 ms post-move re-correction
-    /// window for a tracked popup is still open.
+    /// `true` while either the initial discovery window OR an active 300 ms post-show/post-move
+    /// re-correction window for a tracked popup is still open.
     #[inline]
     pub fn is_active_at(&self, now_ms: u64) -> bool {
         self.is_within_window(now_ms)
             || self.tracked.values().any(|st| {
-                st.moves > 0
-                    && !st.app_managed
+                !st.app_managed
+                    && st.last_moved_ms > 0
                     && now_ms.saturating_sub(st.last_moved_ms)
                         <= TRAY_CLICK_MENU_ALIGN_RECORRECT_WINDOW_MS
             })
@@ -209,6 +221,33 @@ impl TrayMenuMenubarAlignFsm {
     #[inline]
     pub fn contains_pid(&self, pid: u32) -> bool {
         self.tree_pids.contains(&pid)
+    }
+
+    /// `true` when `EVENT_OBJECT_LOCATIONCHANGE` for `hwnd` should be probed by the WinEvent fast
+    /// path (either a freshly shown `0x0`/`<16x16` window materializing inside the discovery window
+    /// or a tracked popup still inside its 300 ms re-correction window).
+    #[inline]
+    pub(crate) fn should_probe_location_change(&self, hwnd: isize, now_ms: u64) -> bool {
+        (self.pending_resize.contains(&hwnd) && self.is_within_window(now_ms))
+            || self.tracked.get(&hwnd).is_some_and(|st| {
+                !st.app_managed
+                    && now_ms.saturating_sub(st.last_moved_ms)
+                        <= TRAY_CLICK_MENU_ALIGN_RECORRECT_WINDOW_MS
+            })
+    }
+
+    /// Consumes one bounded emergency rescue credit when an `app_managed` popup was pushed
+    /// offscreen strictly above the monitor's top edge (`rect.top < menubar.top`).
+    #[inline]
+    pub(crate) fn try_consume_offscreen_top_rescue(&mut self, hwnd: isize) -> bool {
+        let Some(st) = self.tracked.get_mut(&hwnd) else {
+            return true;
+        };
+        if st.offscreen_rescues >= TRAY_OFFSCREEN_TOP_RESCUE_BUDGET {
+            return false;
+        }
+        st.offscreen_rescues += 1;
+        true
     }
 
     /// Number of moves emitted so far (diagnostic + bounded-move assertion).
@@ -244,8 +283,7 @@ impl TrayMenuMenubarAlignFsm {
 
     fn on_location_change(&mut self, ev: &TrayMenuAlignEvent) -> Option<TrayMenuAlignMove> {
         let st = self.tracked.get_mut(&ev.hwnd)?;
-        if st.moves == 0
-            || st.app_managed
+        if st.app_managed
             || ev.now_ms.saturating_sub(st.last_moved_ms)
                 > TRAY_CLICK_MENU_ALIGN_RECORRECT_WINDOW_MS
         {
@@ -284,29 +322,7 @@ impl TrayMenuMenubarAlignFsm {
         })
     }
 
-    /// Feeds one WinEvent. Emits anchored `SetWindowPos` moves bounded to at most 2 per `HWND`.
-    pub fn on_event(&mut self, ev: &TrayMenuAlignEvent) -> Option<TrayMenuAlignMove> {
-        if ev.hwnd == 0
-            || !self.tree_pids.contains(&ev.pid)
-            || self.baseline.contains(&ev.hwnd)
-            || self.menubar_rect_px.is_empty()
-            || self.work_area_px.is_empty()
-            || ev.rect.is_empty()
-        {
-            return None;
-        }
-        if ev.event == WINEVENT_OBJECT_LOCATIONCHANGE {
-            return self.on_location_change(ev);
-        }
-        if !matches!(
-            ev.event,
-            WINEVENT_OBJECT_SHOW | WINEVENT_SYSTEM_MENUPOPUPSTART
-        ) {
-            return None;
-        }
-        if !self.is_within_window(ev.now_ms) || self.tracked.contains_key(&ev.hwnd) {
-            return None;
-        }
+    fn align_newly_materialized(&mut self, ev: &TrayMenuAlignEvent) -> Option<TrayMenuAlignMove> {
         let work_h = self.work_area_px.bottom.saturating_sub(self.work_area_px.top);
         let popup_h = ev.rect.bottom.saturating_sub(ev.rect.top);
         if !ev.is_menu_class && work_h > 0 && popup_h >= work_h {
@@ -331,10 +347,11 @@ impl TrayMenuMenubarAlignFsm {
                 self.tracked.insert(
                     ev.hwnd,
                     TrackedPopupState {
-                        last_moved_ms: 0,
+                        last_moved_ms: ev.now_ms,
                         moves: 0,
                         app_managed: false,
                         is_primary: false,
+                        offscreen_rescues: 0,
                     },
                 );
                 return None;
@@ -346,10 +363,11 @@ impl TrayMenuMenubarAlignFsm {
             self.tracked.insert(
                 ev.hwnd,
                 TrackedPopupState {
-                    last_moved_ms: 0,
+                    last_moved_ms: ev.now_ms,
                     moves: 0,
                     app_managed: false,
                     is_primary,
+                    offscreen_rescues: 0,
                 },
             );
             return None;
@@ -361,6 +379,7 @@ impl TrayMenuMenubarAlignFsm {
                 moves: 1,
                 app_managed: false,
                 is_primary,
+                offscreen_rescues: 0,
             },
         );
         self.total_moves += 1;
@@ -369,5 +388,53 @@ impl TrayMenuMenubarAlignFsm {
             x: target.0,
             y: target.1,
         })
+    }
+
+    /// Feeds one WinEvent. Emits anchored `SetWindowPos` moves bounded to at most 2 per `HWND`.
+    pub fn on_event(&mut self, ev: &TrayMenuAlignEvent) -> Option<TrayMenuAlignMove> {
+        if ev.hwnd == 0
+            || !self.tree_pids.contains(&ev.pid)
+            || self.baseline.contains(&ev.hwnd)
+            || self.menubar_rect_px.is_empty()
+            || self.work_area_px.is_empty()
+        {
+            return None;
+        }
+        if ev.event == WINEVENT_OBJECT_LOCATIONCHANGE {
+            if ev.rect.is_empty() {
+                return None;
+            }
+            if self.pending_resize.contains(&ev.hwnd) {
+                if !self.is_within_window(ev.now_ms) || self.tracked.contains_key(&ev.hwnd) {
+                    self.pending_resize.remove(&ev.hwnd);
+                    return None;
+                }
+                let width = ev.rect.right.saturating_sub(ev.rect.left);
+                let height = ev.rect.bottom.saturating_sub(ev.rect.top);
+                if width < 16 || height < 16 {
+                    return None;
+                }
+                self.pending_resize.remove(&ev.hwnd);
+                return self.align_newly_materialized(ev);
+            }
+            return self.on_location_change(ev);
+        }
+        if !matches!(
+            ev.event,
+            WINEVENT_OBJECT_SHOW | WINEVENT_SYSTEM_MENUPOPUPSTART
+        ) {
+            return None;
+        }
+        if !self.is_within_window(ev.now_ms) || self.tracked.contains_key(&ev.hwnd) {
+            return None;
+        }
+        let width = ev.rect.right.saturating_sub(ev.rect.left);
+        let height = ev.rect.bottom.saturating_sub(ev.rect.top);
+        if ev.rect.is_empty() || (!ev.is_menu_class && (width < 16 || height < 16)) {
+            self.pending_resize.insert(ev.hwnd);
+            return None;
+        }
+        self.pending_resize.remove(&ev.hwnd);
+        self.align_newly_materialized(ev)
     }
 }

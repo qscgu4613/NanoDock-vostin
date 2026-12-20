@@ -104,23 +104,58 @@ impl ShellRuntime {
     }
 
     pub fn open_settings_page(&self, page: usize) {
-        self.show_settings_window(Some(page));
+        self.show_settings_window(Some(page), false);
     }
 
     pub fn open_settings_window(&self) {
-        self.show_settings_window(None);
+        self.show_settings_window(None, false);
     }
 
-    fn show_settings_window(&self, page: Option<usize>) {
+    /// Explicitly opens a new NanoDock Settings window regardless of the default reuse preference.
+    pub fn open_new_settings_window(&self, page: Option<usize>) {
+        self.show_settings_window(page, true);
+    }
+
+    fn show_settings_window(&self, page: Option<usize>, force_new: bool) {
         if !self.is_onboarding_completed() && !self.is_headless {
             self.open_first_run_components_settings();
             return;
         }
-        if let Some(window) = std::sync::OnceLock::get(&self.settings_window) {
-            if window.is_visible() && let Some(open) = std::sync::OnceLock::get(&self.new_settings_cb) {
+        let prefer_existing = !force_new
+            && self.nano_window_open_behavior()
+                == shell_win32::NanoWindowOpenBehavior::PreferExisting;
+        let existing = self.pick_existing_settings_window();
+        if let Some((hwnd, target)) = existing {
+            if prefer_existing {
+                let data = self.settings_data();
+                let prompt = self.pending_archive_recommend_prompt();
+                target.update(move |s, _| {
+                    s.first_run_setup_locked = false;
+                    s.lock_notice = None;
+                    s.components_saved_feedback = false;
+                    s.component_draft = data.components;
+                    if let Some(page) = page.filter(|&i| i < data.pages.len()) {
+                        s.page = page;
+                    } else if s.page == PAGE_COMPONENTS {
+                        s.page = 0;
+                    }
+                    s.data = data;
+                    s.archive_recommend_prompt = prompt;
+                    s.error = None;
+                    s.confirming = None;
+                    s.open_list = None;
+                    s.sliding = None;
+                    s.set_recording_shortcut(None);
+                });
+                crate::state::window_focus::present_window_handle(&target, hwnd);
+                return;
+            }
+            if let Some(open) = std::sync::OnceLock::get(&self.new_settings_cb) {
                 open(page);
                 return;
             }
+        }
+        if let Some(window) = std::sync::OnceLock::get(&self.settings_window) {
             let data = self.settings_data();
             let prompt = self.pending_archive_recommend_prompt();
             window.update(move |s, _| {
@@ -610,6 +645,10 @@ fn set_value(cfg: &mut ShellSettings, label: Label, v: u32) {
         Renderer => cfg.preferences.renderer = v,
         Font => cfg.preferences.font = v,
         MenuStyle => cfg.preferences.tiled_sidebar = on,
+        NanoWindowOpenBehavior => {
+            cfg.preferences.nano_window_open_behavior =
+                shell_win32::NanoWindowOpenBehavior::from_choice_index(v);
+        }
 
         TopLeft | TopRight | BottomLeft | BottomRight => {
             if let Some(i) = CORNERS.iter().position(|l| *l == label)
@@ -626,6 +665,10 @@ fn set_value(cfg: &mut ShellSettings, label: Label, v: u32) {
         Hardware => cfg.preferences.hardware = on,
         CaptureNotifications => cfg.preferences.notifications = on,
         CaptureMedia => cfg.preferences.media = on,
+        DockDisplays => {
+            cfg.preferences.dock_all_displays = v == 1;
+            cfg.separate_spaces = true;
+        }
         DockSource => cfg.preferences.dock_source = v.clamp(0, 2),
         Spacing => cfg.preferences.spacing = v,
         DockHeight => cfg.preferences.dock_offset = v,
@@ -641,7 +684,13 @@ fn set_value(cfg: &mut ShellSettings, label: Label, v: u32) {
         IgnoreBackgroundProcesses => cfg.preferences.ignore_background_processes = on,
         HideLabels => cfg.preferences.hide_labels = on,
         SearchPosition => cfg.preferences.search_position = v,
-        Source => cfg.preferences.source = v,
+        Source => {
+            cfg.preferences.source = match v {
+                1 => 2,
+                2 => 3,
+                _ => 1,
+            }
+        }
         Folders => cfg.preferences.folders = on,
         Shortcut => cfg.preferences.shortcut = on,
         Paging => cfg.preferences.paging = v,

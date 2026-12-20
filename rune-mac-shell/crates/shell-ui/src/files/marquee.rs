@@ -23,6 +23,7 @@ enum MarqueeLayout {
 
 /// Clears selection in `pane_idx` when the user clicks empty background space without modifiers.
 pub(super) fn clear_pane_selection(state: &mut NanoFilesState, pane_idx: usize) {
+    state.finish_inline_rename(pane_idx);
     state.dismiss_popups();
     state.active_pane = pane_idx;
     if let Some(tab) = state.pane_mut(pane_idx).current_tab_mut() {

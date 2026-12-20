@@ -217,7 +217,33 @@ fn wire_runtime_callbacks(
             let target = instances::preferred(&primary);
             let Some(host) = target.upgrade() else { return false };
             let Ok(mut ctrl) = host.lock() else { return false };
-            if ctrl.is_open && (path.is_none() || !ctrl.prefs.open_in_new_tab) {
+            let prefer_existing = rt.nano_window_open_behavior()
+                == shell_win32::NanoWindowOpenBehavior::PreferExisting;
+            let live_open =
+                ctrl.is_open && ctrl.hwnd != 0 && shell_win32::is_live_window(ctrl.hwnd);
+            if live_open && path.is_none() && prefer_existing {
+                ctrl.present_window();
+            } else if live_open && (path.is_none() || !ctrl.prefs.open_in_new_tab) {
+                drop(ctrl);
+                instances::spawn_on_ui(&rt, path);
+            } else {
+                ctrl.open_window(&target, path);
+            }
+            false
+        });
+    }));
+
+    let new_primary = Arc::downgrade(controller);
+    let new_owner = Arc::downgrade(runtime);
+    let _ = runtime.open_new_files_cb.set(Arc::new(move |path| {
+        let Some(runtime) = new_owner.upgrade() else { return };
+        let rt = runtime.clone();
+        let primary = new_primary.clone();
+        runtime.menubar_handle.update_if(move |_, _| {
+            let target = instances::preferred(&primary);
+            let Some(host) = target.upgrade() else { return false };
+            let Ok(mut ctrl) = host.lock() else { return false };
+            if ctrl.is_open {
                 drop(ctrl);
                 instances::spawn_on_ui(&rt, path);
             } else {
@@ -251,7 +277,17 @@ fn wire_runtime_callbacks(
     let rt = Arc::downgrade(runtime);
     let _ = runtime.open_shell_folder_cb.set(Arc::new(move |request| {
         match request {
-            FolderOpen::NewWindow => instances::open_new(&rt),
+            FolderOpen::NewWindow => {
+                if let Some(runtime) = rt.upgrade()
+                    && runtime.nano_window_open_behavior()
+                        == shell_win32::NanoWindowOpenBehavior::PreferExisting
+                {
+                    runtime.open_files(None);
+                    true
+                } else {
+                    instances::open_new(&rt)
+                }
+            }
             FolderOpen::Browse { path, selection } => {
                 open_shell_folder(&instances::preferred(&external), path, selection)
             }
@@ -385,15 +421,19 @@ impl FilesWindowController {
         self.hwnd = hwnd;
         if prev_hwnd != 0 && prev_hwnd != hwnd {
             shell_win32::unregister_own_app_window(prev_hwnd);
+            if let Some(rt) = self.runtime.upgrade() {
+                rt.notify_stage_manager_own_app_closed(prev_hwnd);
+            }
         }
         shell_win32::register_own_app_window(
             hwnd,
             shell_win32::OwnAppWindowSpec::new(shell_win32::OWN_APP_ID_FILES, "NanoFiles"),
         );
+        prepare_files_hwnd(hwnd);
         if let Some(rt) = self.runtime.upgrade() {
             rt.request_tracker_refresh(false);
+            rt.notify_stage_manager_own_app_shown(hwnd);
         }
-        prepare_files_hwnd(hwnd);
 
         // A repeated callback for the same window must keep its staged attachments alive.
         if prev_hwnd == hwnd && self.drop_target.is_some() {
@@ -432,6 +472,7 @@ impl FilesWindowController {
             shell_win32::unregister_own_app_window(old_hwnd);
             if let Some(rt) = self.runtime.upgrade() {
                 rt.request_tracker_refresh(false);
+                rt.notify_stage_manager_own_app_closed(old_hwnd);
             }
         }
         self.on_window_closed();

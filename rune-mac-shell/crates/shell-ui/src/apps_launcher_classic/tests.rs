@@ -139,6 +139,7 @@ fn classic_toolbar_menu_context_menu_and_background_swipe_work() {
     rt.pointer_up(bx, by);
     rt.frame(0.02);
     assert!(rt.presented("apps-launcher-toolbar-menu").is_some());
+    assert!(rt.presented("apps-tb-add-apps").is_some());
     assert!(rt.presented("apps-tb-auto-organize").is_some());
     assert!(rt.presented("apps-tb-toggle-mode").is_some());
 
@@ -543,4 +544,52 @@ fn fullscreen_launchpad_folder_panel_never_uses_external_desktop_lens_passthroug
             }
         }
     }
+}
+
+#[test]
+fn light_launchpad_folder_tile_and_panel_share_stable_light_glass_fill() {
+    use super::view::{LaunchpadGlassRole, configure_launchpad_liquid_spec};
+    use crate::colors::launchpad_folder_dim_alpha;
+    use crate::surface_material::{GlobalSurfaceStyle, SurfaceMaterial};
+
+    assert!(
+        launchpad_folder_dim_alpha(false) <= 0.08,
+        "Light Launchpad folder veil must stay subtle so opening a folder never darkens the surface"
+    );
+    for tinted in [true, false] {
+        let style = GlobalSurfaceStyle::default().with_tinted(tinted);
+        let mut tile_spec = SurfaceMaterial::card(style, false, false).liquid_glass_spec();
+        let mut panel_spec = SurfaceMaterial::card(style, false, false).liquid_glass_spec();
+        configure_launchpad_liquid_spec(&mut tile_spec, false, LaunchpadGlassRole::FolderTile);
+        configure_launchpad_liquid_spec(&mut panel_spec, false, LaunchpadGlassRole::FolderPanel);
+        assert_eq!(
+            tile_spec.base_fills, panel_spec.base_fills,
+            "Light Launchpad closed FolderTile and expanded FolderPanel must use identical glass base fills (tinted={tinted})"
+        );
+        assert_eq!(
+            tile_spec.base_fills[0].1,
+            macos_optical::FigmaBlendMode::Normal,
+            "Light Launchpad folders must use luminous Normal white glass fill rather than downward-darkening Luminosity"
+        );
+        assert!(tile_spec.base_fills[0].0[3] >= 0.30);
+        assert_eq!(panel_spec.physical.expect("physical").tint_alpha, 0.0);
+    }
+
+    let mut classic = ClassicState::new(
+        7,
+        5,
+        vec![Tile::Folder {
+            name: "Tools".into(),
+            members: vec!["a".into(), "b".into()],
+        }],
+        None,
+    );
+    classic.open_folder_with_motion(0, false);
+    classic.folder_anim.pos = 0.55;
+    classic.sync_folder_live(false);
+    assert!(
+        (classic.folder_backdrop_live_opacity.get() - classic.folder_live_opacity.get()).abs()
+            < 1e-4,
+        "backdrop veil opacity must stay locked to folder_live_opacity to avoid trailing color shift"
+    );
 }

@@ -26,7 +26,9 @@ use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 
-use super::super::live_window_capture::{LiveWindowCapture, check_frame_has_visible_content};
+use super::super::live_window_capture::{
+    LiveWindowCapture, capture_single_bgra_frame_with_device, check_frame_has_visible_content,
+};
 use super::bus::{BusEvent, LockFreeShellBus};
 use super::overlay_scene::{CropUniforms, StageGpuShared, pod_as_bytes, upload_dynamic_bytes};
 
@@ -532,9 +534,12 @@ impl WgcCapturePool {
             return true;
         }
 
-        if let Some(snap) = capture_window_bgra_with_max_width(hwnd, STAGE_FULL_RES_MAX_EDGE_PX)
-            && snap.width > 0
-            && snap.height > 0
+        let fallback_snap = shell_win32::is_own_app_window(hwnd)
+            .then(|| capture_single_bgra_frame_with_device(hwnd, Some(&gpu.device), Duration::from_millis(120)))
+            .flatten()
+            .or_else(|| capture_window_bgra_with_max_width(hwnd, STAGE_FULL_RES_MAX_EDGE_PX));
+        if let Some(snap) = fallback_snap
+            && snap.width > 0 && snap.height > 0
             && snap.bgra.len() >= (snap.width as usize) * (snap.height as usize) * 4
             && is_valid_non_black_capture(&snap.bgra, snap.width, snap.height)
             && upload_bgra_dual_tier(gpu, entry, &snap.bgra, snap.width, snap.height)

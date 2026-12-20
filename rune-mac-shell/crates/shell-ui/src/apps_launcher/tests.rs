@@ -334,3 +334,249 @@ fn apps_launcher_sync_query_updates_filtered_apps_before_immediate_enter() {
 
     assert_eq!(launched.lock().unwrap().as_slice(), &["app:steam"]);
 }
+
+#[test]
+fn start_menu_three_view_modes_and_unified_local_search_render_cleanly() {
+    use crate::UiLocale;
+    use super::{
+        StartMenuViewMode, StartSearchAction, StartSearchItem, StartSearchResultKind,
+        StartSearchScope,
+    };
+
+    let actions_fired = Arc::new(Mutex::new(Vec::<(String, StartSearchAction)>::new()));
+    let actions_cb = Arc::clone(&actions_fired);
+    let view_changes = Arc::new(Mutex::new(Vec::<StartMenuViewMode>::new()));
+    let view_cb = Arc::clone(&view_changes);
+
+    let sample_apps = vec![
+        AppsLauncherItem::new("app:vscode", "Visual Studio Code", AppsLauncherCategory::Developer),
+        AppsLauncherItem::new("app:cursor", "Cursor", AppsLauncherCategory::Developer),
+        AppsLauncherItem::new("app:wechat", "微信", AppsLauncherCategory::Social),
+        AppsLauncherItem::new("app:chrome", "Google Chrome", AppsLauncherCategory::Productivity),
+        AppsLauncherItem::new("app:control", "控制面板", AppsLauncherCategory::System),
+        AppsLauncherItem::new("app:regedit", "注册表编辑器", AppsLauncherCategory::System),
+        AppsLauncherItem::new("app:devmgmt", "设备管理器", AppsLauncherCategory::System),
+        AppsLauncherItem::new("app:services", "服务", AppsLauncherCategory::System),
+    ];
+
+    let mut st = AppsLauncherState::new(AppsLauncherCallbacks {
+        on_start_search_sync: Some(Arc::new(|q| {
+            if q.trim() == "none" {
+                return Vec::new();
+            }
+            let mut calc = StartSearchItem::new(
+                "start:calc:16384 MB",
+                "16384 MB",
+                "= 16gb to mb",
+                StartSearchResultKind::Calculator,
+            );
+            calc.copy_payload = Some("16384 MB".to_owned());
+            let mut setting = StartSearchItem::new(
+                "winsetting:bluetooth",
+                "蓝牙和其他设备",
+                "设备设置",
+                StartSearchResultKind::Setting,
+            );
+            setting.detail_path = "ms-settings:bluetooth".to_owned();
+            let mut app = StartSearchItem::new(
+                "app:vscode",
+                "Visual Studio Code",
+                "Developer",
+                StartSearchResultKind::App,
+            );
+            app.can_run_as_admin = true;
+            app.can_open_location = true;
+            app.can_pin = true;
+            vec![calc, setting, app]
+        })),
+        on_start_search_action: Some(Arc::new(move |id, act| {
+            actions_cb.lock().unwrap().push((id.to_owned(), act));
+        })),
+        on_view_mode_change: Some(Arc::new(move |m| {
+            view_cb.lock().unwrap().push(m);
+        })),
+        ..Default::default()
+    });
+    st.locale = UiLocale::ZhCn;
+    st.set_all_apps(sample_apps);
+    st.snap_open_settled();
+
+    let win_sz = st.window_size_dip();
+    let mut rt = rune::Runtime::new(st, apps_launcher_view, win_sz, rune::Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.presented("start-menu-view-switcher").is_some());
+    // Toolbar `⋮` menu inside Nano Start Menu exposes "Add Applications…".
+    rt.update(|s, _| s.toolbar_menu_open = true);
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("apps-launcher-toolbar-menu").is_some());
+    assert!(rt.presented("apps-tb-add-apps").is_some());
+    rt.update(|s, _| s.toolbar_menu_open = false);
+    rt.frame(1.0 / 60.0);
+
+    // 1. Switch to Grouped (Category) view -> verify Launchpad-style folder tiles + zoom overlay.
+    rt.update(|s, _| s.set_view_mode(StartMenuViewMode::Grouped));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("start-menu-grouped-scroll").is_some());
+    assert!(rt.presented("start-cat-folder-system").is_some());
+
+    rt.update(|s, _| {
+        s.open_category_group(AppsLauncherCategory::System, [-120.0, 40.0]);
+        s.snap_open_settled();
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("start-group-folder-overlay").is_some());
+    assert!(rt.presented("start-group-folder-panel").is_some());
+    rt.update(|s, _| s.close_category_group());
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("start-group-folder-overlay").is_some());
+
+    // 2. Switch to List view -> verify A-Z jump bar and rows.
+    rt.update(|s, _| s.set_view_mode(StartMenuViewMode::List));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("start-menu-list-viewport").is_some());
+    assert!(rt.presented("start-list-jump-bar").is_some());
+    assert!(rt.presented("start-list-row-app:vscode").is_some());
+
+    // 3. Enter unified local search -> verify scope tabs, left results, right detail pane, keyboard nav.
+    rt.update(|s, _| s.set_query("16gb to mb"));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("start-search-view").is_some());
+    assert!(rt.presented("start-search-scope-tabs").is_some());
+    assert!(rt.presented("start-search-detail-pane").is_some());
+
+    rt.update(|s, _| {
+        s.activate_selected();
+        s.move_down();
+        s.activate_selected();
+        s.cycle_start_search_scope();
+        assert_eq!(s.start_search_scope, StartSearchScope::Apps);
+    });
+    let fired = actions_fired.lock().unwrap().clone();
+    assert_eq!(
+        fired,
+        vec![
+            ("start:calc:16384 MB".to_owned(), StartSearchAction::CopyText),
+            ("winsetting:bluetooth".to_owned(), StartSearchAction::Open),
+        ]
+    );
+
+    // 4. Empty search state shows local empty view (never web search).
+    rt.update(|s, _| s.set_query("none"));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.presented("start-search-empty").is_some());
+    assert_eq!(
+        view_changes.lock().unwrap().as_slice(),
+        &[StartMenuViewMode::Grouped, StartMenuViewMode::List]
+    );
+
+    // Optional GPU snapshot export across 3 themes for visual QA (`SHELL_UI_SNAPSHOT_DIR`).
+    let Ok(out_dir) = std::env::var("SHELL_UI_SNAPSHOT_DIR") else {
+        return;
+    };
+    let Some(gpu) = rune::render::Gpu::test_headless() else {
+        return;
+    };
+    let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+    let out_path = std::path::PathBuf::from(out_dir);
+    let _ = std::fs::create_dir_all(&out_path);
+    for (tag, dark, rt_flag) in [
+        ("light", false, false),
+        ("dark", true, false),
+        ("rt", false, true),
+    ] {
+        for (mode_tag, mode, query, expand_group) in [
+            ("grouped", StartMenuViewMode::Grouped, "", false),
+            ("grouped_expanded", StartMenuViewMode::Grouped, "", true),
+            ("list", StartMenuViewMode::List, "", false),
+            ("search", StartMenuViewMode::Grid, "微信", false),
+        ] {
+            let mut snap_st = AppsLauncherState::new(AppsLauncherCallbacks {
+                on_start_search_sync: Some(Arc::new(|_| {
+                    let mut calc = StartSearchItem::new(
+                        "start:calc:16384 MB",
+                        "16384 MB",
+                        "= 16gb to mb",
+                        StartSearchResultKind::Calculator,
+                    );
+                    calc.copy_payload = Some("16384 MB".to_owned());
+                    let mut setting = StartSearchItem::new(
+                        "winsetting:bluetooth",
+                        "蓝牙和其他设备",
+                        "设备设置",
+                        StartSearchResultKind::Setting,
+                    );
+                    setting.detail_path = "ms-settings:bluetooth".to_owned();
+                    let mut app = StartSearchItem::new(
+                        "app:wechat",
+                        "微信",
+                        "社交通讯",
+                        StartSearchResultKind::App,
+                    );
+                    app.can_run_as_admin = true;
+                    app.can_open_location = true;
+                    app.can_start_pin = true;
+                    app.can_pin = true;
+                    app.can_properties = true;
+                    app.can_uninstall = true;
+                    let mut file = StartSearchItem::new(
+                        "start:file:1",
+                        "NanoDock-v0.2.3-Release.md",
+                        "文件 · D:\\Projects\\NanoDock",
+                        StartSearchResultKind::File,
+                    );
+                    file.detail_path = r"D:\Projects\NanoDock\NanoDock-v0.2.3-Release.md".to_owned();
+                    file.can_open_location = true;
+                    file.can_properties = true;
+                    file.copy_payload = Some(file.detail_path.clone());
+                    vec![app, setting, file, calc]
+                })),
+                ..Default::default()
+            });
+            snap_st.locale = UiLocale::ZhCn;
+            snap_st.dark = dark;
+            snap_st.set_reduce_transparency(rt_flag);
+            snap_st.set_all_apps(vec![
+                AppsLauncherItem::new("app:vscode", "Visual Studio Code", AppsLauncherCategory::Developer),
+                AppsLauncherItem::new("app:cursor", "Cursor", AppsLauncherCategory::Developer),
+                AppsLauncherItem::new("app:wechat", "微信", AppsLauncherCategory::Social),
+                AppsLauncherItem::new("app:chrome", "Google Chrome", AppsLauncherCategory::Productivity),
+                AppsLauncherItem::new("app:wps", "WPS Office", AppsLauncherCategory::Productivity),
+                AppsLauncherItem::new("app:steam", "Steam", AppsLauncherCategory::Games),
+                AppsLauncherItem::new("app:control", "控制面板", AppsLauncherCategory::System),
+                AppsLauncherItem::new("app:regedit", "注册表编辑器", AppsLauncherCategory::System),
+                AppsLauncherItem::new("app:devmgmt", "设备管理器", AppsLauncherCategory::System),
+                AppsLauncherItem::new("app:services", "服务", AppsLauncherCategory::System),
+            ]);
+            snap_st.set_view_mode(mode);
+            if expand_group {
+                snap_st.open_category_group(AppsLauncherCategory::System, [-120.0, 20.0]);
+            }
+            if !query.is_empty() {
+                snap_st.set_query(query);
+            }
+            snap_st.snap_open_settled();
+            let sz = snap_st.window_size_dip();
+            let mut snap_rt =
+                rune::Runtime::new(snap_st, apps_launcher_view, sz, rune::Env::new(dark, 1.0));
+            snap_rt.frame(0.0);
+            snap_rt.frame(0.05);
+            let target = rune::render::Offscreen::new(&gpu.device, sz.0 as u32, sz.1 as u32);
+            macos_optical::render_runtime_to_offscreen(
+                &mut renderer,
+                &gpu.device,
+                &gpu.queue,
+                &target,
+                &mut snap_rt,
+            );
+            let rgba = target.read(&gpu.device);
+            let file = std::fs::File::create(
+                out_path.join(format!("start_menu_{mode_tag}_{tag}.png")),
+            )
+            .expect("create png");
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(file), sz.0 as u32, sz.1 as u32);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().expect("hdr").write_image_data(&rgba).expect("data");
+        }
+    }
+}

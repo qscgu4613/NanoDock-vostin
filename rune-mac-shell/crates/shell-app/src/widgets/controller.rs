@@ -58,7 +58,7 @@ pub fn register_widgets_controller(
             shell_ui::GlobalSurfaceStyle::from_flags(
                 cfg.preferences.frosted,
                 cfg.glass_style == shell_win32::dock_store::GlassStyle::Tinted,
-                cfg.preferences.blur,
+                cfg.preferences.effective_dock_blur(),
             ),
             cfg.dock_allow_screenshots,
         )
@@ -776,6 +776,7 @@ impl DesktopWidgetsController {
         if let Ok(mut guard) = surface_slot.try_lock()
             && let Some(surf) = guard.as_mut()
         {
+            surf.sync_blur_percent(rt.state.blur_percent);
             super::monitor_surfaces::sync_widget_backdrop_capture(&rt.state, surf, &backdrop_specs, dpi_scale, capture_slot);
             if let Ok(true) = surf.sync_frame_drawn_ui(&hit_rects, &backdrop_specs, dpi_scale, rt.state.reduce_transparency) {
                 let _ = wake.post_sync();

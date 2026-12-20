@@ -115,6 +115,7 @@ struct MenuLabels {
     properties: &'static str,
     remove: &'static str,
     uninstall: &'static str,
+    add_apps: &'static str,
     auto_organize: &'static str,
     sort_name: &'static str,
     sort_added: &'static str,
@@ -138,6 +139,7 @@ fn labels(locale: UiLocale) -> MenuLabels {
             properties: "查看属性",
             remove: "移除",
             uninstall: "卸载应用",
+            add_apps: "添加应用…",
             auto_organize: "自动整理",
             sort_name: "按名称排序",
             sort_added: "按添加日期排序",
@@ -158,6 +160,7 @@ fn labels(locale: UiLocale) -> MenuLabels {
             properties: "檢視內容",
             remove: "移除",
             uninstall: "解除安裝應用程式",
+            add_apps: "新增應用程式…",
             auto_organize: "自動整理",
             sort_name: "按名稱排序",
             sort_added: "按新增日期排序",
@@ -178,6 +181,7 @@ fn labels(locale: UiLocale) -> MenuLabels {
             properties: "Properties",
             remove: "Remove",
             uninstall: "Uninstall App",
+            add_apps: "Add Applications…",
             auto_organize: "Auto Organize",
             sort_name: "Sort by Name",
             sort_added: "Sort by Date Added",
@@ -276,7 +280,7 @@ pub(crate) fn build_toolbar_dropdown_menu(
 ) -> El {
     let l = labels(s.locale);
     let w = 188.0_f32;
-    let est_h = 204.0_f32;
+    let est_h = 236.0_f32;
     let x = (anchor[0] - w).clamp(10.0, (bounds.0 - w - 10.0).max(10.0));
     let y = if anchor[1] + est_h + 10.0 <= bounds.1 {
         anchor[1]
@@ -300,6 +304,14 @@ pub(crate) fn build_toolbar_dropdown_menu(
         s.reduce_transparency,
         scale,
     )
+    .child(menu_row(
+        "apps-tb-add-apps",
+        l.add_apps,
+        false,
+        false,
+        s.dark,
+        |st| st.trigger_toolbar_action(LauncherToolbarAction::AddApps),
+    ))
     .child(menu_row(
         "apps-tb-auto-organize",
         l.auto_organize,

@@ -3,8 +3,8 @@ use std::path::Path;
 use shell_ui::UiLocale;
 
 use super::client::{
-    apply_sha256sums, is_allowed_release_host, sanitize_filename, sha256_file,
-    validate_release_url,
+    apply_sha256sums, build_download_agent_config, build_manifest_agent_config,
+    is_allowed_release_host, sanitize_filename, sha256_file, validate_release_url,
 };
 use super::installer::{build_portable_update_script, detect_install_mode_from_exe};
 use super::model::{
@@ -241,5 +241,17 @@ fn update_status_and_toast_copy_cover_all_four_locales_cleanly() {
             assert!(!text.contains("DIP"));
             assert!(!text.contains("::"));
         }
+    }
+}
+
+#[test]
+fn updater_http_configs_explicitly_select_native_tls_and_https_only() {
+    for cfg in [build_manifest_agent_config(), build_download_agent_config()] {
+        assert!(cfg.https_only(), "updater client must enforce HTTPS-only");
+        assert_eq!(
+            cfg.tls_config().provider(),
+            ureq::tls::TlsProvider::NativeTls,
+            "ureq 3.x defaults to Rustls (unenabled feature) and panics on HTTPS unless NativeTls is explicit"
+        );
     }
 }

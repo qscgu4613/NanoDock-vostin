@@ -191,6 +191,12 @@ fn try_step1d_hidden_heuristic<B: AppActivationBackend + ?Sized>(
     (None, safe_hidden.is_empty())
 }
 
+fn is_wecom(target: &AppTargetSpec) -> bool {
+    target.exe_path.as_deref().or(target.launch_path.as_deref())
+        .and_then(|path| path.file_name()?.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("WXWork.exe") || name.eq_ignore_ascii_case("WeCom.exe"))
+}
+
 /// Executes the Module 2 & 3 activation/wake/launch decision flow against `backend`.
 #[allow(clippy::too_many_arguments)]
 pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
@@ -289,7 +295,7 @@ pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
         has_valid_cached_hwnd = true;
         let hidden_by_app =
             !backend.is_window_visible(rec.hwnd) && !backend.is_hidden_by_shell(rec.hwnd);
-        if tray_can_wake && hidden_by_app {
+        if hidden_by_app && (tray_can_wake || is_wecom(target)) {
             deferred_cached_main = Some(rec);
         } else if wake_cached_main_window(backend, rec) {
             return ActivationOutcome::WokenViaCachedHwnd { hwnd: rec.hwnd };
@@ -306,6 +312,21 @@ pub fn execute_activate_or_launch<B: AppActivationBackend + ?Sized>(
         backend,
     ) {
         return outcome;
+    }
+
+    // WXWork owns its own minimize-to-tray state. Mapping a hidden Qt window can
+    // leave it unpainted. Let its single-instance entry point handle the reopen.
+    if is_wecom(target) && !cached_main.is_some_and(|rec| backend.is_hidden_by_shell(rec.hwnd)) {
+        if let Some(hwnd) = backend.find_visible_top_level_window_for_pids(matching_pids) {
+            let _ = backend.set_foreground_window(hwnd);
+            return ActivationOutcome::WokenViaCachedHwnd { hwnd };
+        }
+        if !pending_guard.try_acquire_any(&keys, now) {
+            return ActivationOutcome::SuppressedByPendingLaunchGuard;
+        }
+        if backend.spawn_new_process(target).is_ok() {
+            return ActivationOutcome::FallbackLaunchedIpcSingleInstance;
+        }
     }
 
     // Step 1B (deferred): the tray icon did not bring the self-hidden cached window back, so show

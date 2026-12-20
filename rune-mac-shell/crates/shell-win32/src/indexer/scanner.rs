@@ -95,15 +95,6 @@ pub fn scan_app_roots(roots: &[AppScanRoot]) -> Vec<SpotlightEntry> {
 
     let mut merged: HashMap<String, CandidateApp> = HashMap::new();
     let mut key_order: Vec<String> = Vec::new();
-    // Reuse a single `IShellLinkW` + `IPersistFile` COM object across all `.lnk` files in this scan
-    // instead of calling `CoCreateInstance(&ShellLink)` on every shortcut.
-    let reusable_link: Option<(IShellLinkW, IPersistFile)> =
-        unsafe { CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) }
-            .ok()
-            .and_then(|link| {
-                let persist = link.cast::<IPersistFile>().ok()?;
-                Some((link, persist))
-            });
 
     for item in files {
         let path = item.path;
@@ -121,7 +112,7 @@ pub fn scan_app_roots(roots: &[AppScanRoot]) -> Vec<SpotlightEntry> {
         }
 
         let candidate = match ext.as_str() {
-            "lnk" => build_lnk_candidate(&path, &title, item.kind, reusable_link.as_ref()),
+            "lnk" => build_lnk_candidate(&path, &title, item.kind),
             "exe" => build_exe_candidate(&path, &title, item.kind),
             "appref-ms" => build_appref_candidate(&path, &title, item.kind),
             "url" => build_url_candidate(&path, &title, item.kind),
@@ -140,13 +131,18 @@ pub fn scan_app_roots(roots: &[AppScanRoot]) -> Vec<SpotlightEntry> {
         }
     }
 
-    if includes_real_user_programs_root(roots) {
+    let include_real_programs = includes_real_user_programs_root(roots);
+    if include_real_programs {
         supplement_local_portable_gui_apps(&mut merged, &mut key_order);
     }
 
+    let mut existing_titles: HashSet<String> = HashSet::with_capacity(merged.len());
+    let mut existing_keys: HashSet<String> = HashSet::with_capacity(merged.len());
     let mut entries = Vec::with_capacity(key_order.len());
     for key in key_order {
         if let Some(c) = merged.remove(&key) {
+            existing_titles.insert(c.title.trim().to_lowercase());
+            existing_keys.insert(key);
             entries.push(SpotlightEntry {
                 id: format!("app:{}", normalize_path_key(&c.launch_path)),
                 title: c.title,
@@ -160,6 +156,20 @@ pub fn scan_app_roots(roots: &[AppScanRoot]) -> Vec<SpotlightEntry> {
                 aumid: c.aumid,
             });
         }
+    }
+
+    if include_real_programs {
+        let reg_apps = super::system_tools::collect_registry_gui_apps(
+            &existing_keys,
+            &existing_titles,
+            is_pe_windows_gui_exe,
+            is_portable_helper_exe_name,
+        );
+        entries.extend(reg_apps);
+        super::system_tools::merge_builtin_system_tools(
+            &mut entries,
+            crate::window_tracker::detect_system_locale(),
+        );
     }
 
     entries
@@ -226,13 +236,8 @@ fn merge_duplicate_candidates(existing: &mut CandidateApp, incoming: CandidateAp
     }
 }
 
-fn build_lnk_candidate(
-    path: &Path,
-    title: &str,
-    kind: ScanRootKind,
-    reusable_link: Option<&(IShellLinkW, IPersistFile)>,
-) -> Option<CandidateApp> {
-    let meta = resolve_lnk_metadata(path, reusable_link);
+fn build_lnk_candidate(path: &Path, title: &str, kind: ScanRootKind) -> Option<CandidateApp> {
+    let meta = resolve_lnk_metadata(path);
     if meta.points_to_dir {
         return None;
     }
@@ -468,10 +473,7 @@ fn collect_shortcuts_recursive(
     }
 }
 
-fn resolve_lnk_metadata(
-    lnk_path: &Path,
-    reusable_link: Option<&(IShellLinkW, IPersistFile)>,
-) -> ResolvedLnkMetadata {
+fn resolve_lnk_metadata(lnk_path: &Path) -> ResolvedLnkMetadata {
     let empty = ResolvedLnkMetadata {
         loaded_ok: false,
         target_path: None,
@@ -481,22 +483,18 @@ fn resolve_lnk_metadata(
         points_to_dir: false,
     };
 
-    let owned_pair;
-    let (link, persist) = match reusable_link {
-        Some((l, p)) => (l, p),
-        None => {
-            let l: IShellLinkW =
-                match unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) } {
-                    Ok(l) => l,
-                    Err(_) => return empty,
-                };
-            let p: IPersistFile = match l.cast() {
-                Ok(p) => p,
-                Err(_) => return empty,
-            };
-            owned_pair = (l, p);
-            (&owned_pair.0, &owned_pair.1)
-        }
+    // Always instantiate a fresh `ShellLink` COM object per `.lnk` file: Windows `CShellLink`'s
+    // `IPropertyStore` retains stale `PKEY_AppUserModel_ID` values across repeated
+    // `IPersistFile::Load()` calls on the same instance, which would otherwise contaminate every
+    // subsequent shortcut with an earlier shortcut's AUMID and collapse the entire catalog.
+    let link: IShellLinkW =
+        match unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) } {
+            Ok(l) => l,
+            Err(_) => return empty,
+        };
+    let persist: IPersistFile = match link.cast() {
+        Ok(p) => p,
+        Err(_) => return empty,
     };
     let wide = HSTRING::from(normalize_shell_parsing_path(lnk_path));
     if unsafe { persist.Load(&wide, STGM_READ) }.is_err() {
@@ -643,6 +641,57 @@ fn is_portable_helper_exe_name(lower_name: &str) -> bool {
         || lower_name.contains("service")
 }
 
+fn pick_best_gui_exe_in_dir(dir: &Path, preferred_name: &str, max_depth: usize) -> Option<PathBuf> {
+    let Ok(children) = std::fs::read_dir(dir) else {
+        return None;
+    };
+    let pref_low = preferred_name.trim().to_ascii_lowercase();
+    let mut subdirs = Vec::new();
+    let mut best_exe: Option<PathBuf> = None;
+    for child in children.flatten() {
+        let cp = child.path();
+        if cp.is_dir() {
+            if max_depth > 0 {
+                subdirs.push(cp);
+            }
+            continue;
+        }
+        if !cp.is_file() {
+            continue;
+        }
+        let Some(fname) = cp.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = fname.to_ascii_lowercase();
+        if !lower.ends_with(".exe") || is_portable_helper_exe_name(&lower) {
+            continue;
+        }
+        if !is_pe_windows_gui_exe(&cp) {
+            continue;
+        }
+        let matches_pref = !pref_low.is_empty()
+            && cp
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|st| st.to_ascii_lowercase() == pref_low);
+        if matches_pref {
+            return Some(cp);
+        }
+        if best_exe.is_none() {
+            best_exe = Some(cp);
+        }
+    }
+    if best_exe.is_some() {
+        return best_exe;
+    }
+    for sub in subdirs {
+        if let Some(found) = pick_best_gui_exe_in_dir(&sub, preferred_name, max_depth - 1) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 /// Supplements `%LOCALAPPDATA%\Programs` (depth <= 2) with standalone PE-GUI portable apps whose
 /// install directory is not already covered by any Start Menu or Desktop shortcut.
 fn supplement_local_portable_gui_apps(
@@ -686,38 +735,8 @@ fn supplement_local_portable_gui_apps(
         if covered_subdirs.contains(&dir_name.to_ascii_lowercase()) {
             continue;
         }
-        // Pick at most one best PE-GUI `.exe` inside this uncovered portable directory (depth 1).
-        let Ok(children) = std::fs::read_dir(&path) else {
-            continue;
-        };
-        let mut best_exe: Option<PathBuf> = None;
-        for child in children.flatten() {
-            let cp = child.path();
-            if !cp.is_file() {
-                continue;
-            }
-            let Some(fname) = cp.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            let lower = fname.to_ascii_lowercase();
-            if !lower.ends_with(".exe") || is_portable_helper_exe_name(&lower) {
-                continue;
-            }
-            if !is_pe_windows_gui_exe(&cp) {
-                continue;
-            }
-            let matches_dir = cp
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|st| st.eq_ignore_ascii_case(dir_name));
-            if matches_dir {
-                best_exe = Some(cp);
-                break;
-            }
-            if best_exe.is_none() {
-                best_exe = Some(cp);
-            }
-        }
+        // Pick at most one best PE-GUI `.exe` inside this uncovered portable directory (up to depth 2).
+        let best_exe = pick_best_gui_exe_in_dir(&path, dir_name, 1);
         if let Some(exe_path) = best_exe {
             let title = exe_path
                 .file_stem()

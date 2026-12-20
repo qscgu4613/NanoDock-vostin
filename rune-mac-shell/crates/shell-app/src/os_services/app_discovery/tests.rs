@@ -210,3 +210,31 @@ fn activate_application_rejects_empty_aumid() {
         Some("Microsoft.WindowsTerminal_8wekyb3d8bbwe!App")
     );
 }
+
+#[test]
+fn deduplicate_preserves_distinct_target_exes_even_when_aumid_collides() {
+    let shortcuts = vec![
+        CatalogCandidate {
+            id: "app:alpha".into(),
+            title: "Alpha".into(),
+            launch_path: Some(PathBuf::from(r"C:\Apps\Alpha\Alpha.exe")),
+            target_exe: Some(PathBuf::from(r"C:\Apps\Alpha\Alpha.exe")),
+            aumid: Some("Shared.Broken.Aumid".into()),
+            ..CatalogCandidate::default()
+        },
+        CatalogCandidate {
+            id: "app:beta".into(),
+            title: "Beta".into(),
+            launch_path: Some(PathBuf::from(r"C:\Apps\Beta\Beta.exe")),
+            target_exe: Some(PathBuf::from(r"C:\Apps\Beta\Beta.exe")),
+            aumid: Some("Shared.Broken.Aumid".into()),
+            ..CatalogCandidate::default()
+        },
+    ];
+    let merged = deduplicate_app_catalog(shortcuts, Vec::new());
+    assert_eq!(
+        merged.len(),
+        2,
+        "distinct concrete executables must never collapse solely due to a colliding AUMID"
+    );
+}

@@ -475,7 +475,11 @@ pub fn friendly_app_name_from_primary_id(primary_id: &str) -> String {
         return String::new();
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("sechealthui") || lower.contains("windowsdefender") {
+    if lower.contains("sechealthui")
+        || lower.contains("windowsdefender")
+        || lower.contains("windows.defender")
+        || lower.contains("securityhealth")
+    {
         return "Windows Security".to_string();
     }
     if lower.contains("windows.systemtoast.securityandmaintenance") {

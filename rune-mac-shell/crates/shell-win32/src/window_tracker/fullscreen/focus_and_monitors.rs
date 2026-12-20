@@ -122,6 +122,8 @@ pub fn probe_foreground_window_mode_with_maximized(
     let work_tuple = (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom);
     let menubar_px = (mi.rcWork.top - mi.rcMonitor.top).max(28);
 
+    let exclusive_d3d = exclusive_d3d
+        && super::predicates::rect_covers_monitor_with_tolerance(ext_tuple, mon_tuple, 1);
     let mode = if is_true_fullscreen_window_on_monitor(
         exclusive_d3d,
         ext_tuple,

@@ -3,16 +3,14 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use shell_widget_ir::{WidgetCompileError, WidgetManifest};
-use ureq::config::Config;
 use ureq::http::Uri;
 
 use crate::builtins::builtin_widgets;
 use crate::compiler::compile_widget_source;
-use crate::host::is_ssrf_blocked_ip;
+use crate::host::net::shared_ssrf_safe_agent;
 use crate::manifest::is_valid_allow_domain;
 use crate::workshop_templates::{
     WorkshopCatalogEntry, WorkshopTemplateKind, bundled_workshop_catalog,
@@ -24,7 +22,6 @@ pub const DEFAULT_WORKSHOP_REGISTRY_URL: &str =
 
 const MAX_WORKSHOP_FETCH_BYTES: usize = 128 * 1024;
 const MAX_LOCAL_SCRIPT_BYTES: u64 = 256 * 1024;
-const WORKSHOP_HTTP_TIMEOUT_SECS: u64 = 8;
 
 /// Discovered user-authored `.rn` widget on disk under `%APPDATA%\rune-mac-shell\widgets\`.
 #[derive(Clone, Debug)]
@@ -333,25 +330,7 @@ fn fetch_https_text(raw_url: &str) -> Result<String, String> {
     if !is_valid_allow_domain(&host) {
         return Err(format!("域名 `{host}` 未通过安全校验"));
     }
-    let port = uri.port_u16().unwrap_or(443);
-    if let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)) {
-        for addr in addrs {
-            if is_ssrf_blocked_ip(addr.ip()) {
-                return Err("拒绝访问内网或本地回环地址".into());
-            }
-        }
-    }
-    let config = Config::builder()
-        .timeout_global(Some(Duration::from_secs(WORKSHOP_HTTP_TIMEOUT_SECS)))
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .build();
-    let agent: ureq::Agent = config.into();
-    let resp = agent
+    let resp = shared_ssrf_safe_agent()
         .get(trimmed)
         .header("User-Agent", "NanoDock-Workshop/1.0")
         .call()
@@ -449,5 +428,9 @@ mod tests {
         assert!(inspect_widget_source(bad, "bad_w").is_err());
         assert!(fetch_workshop_script("http://127.0.0.1/a.rn").is_err());
         assert!(fetch_workshop_script("https://localhost/a.rn").is_err());
+        assert_eq!(
+            shared_ssrf_safe_agent().config().tls_config().provider(),
+            ureq::tls::TlsProvider::NativeTls
+        );
     }
 }

@@ -484,6 +484,7 @@ pub struct ShellRuntime {
     pub files_archive_enabled_sync_cb: OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
     pub files_appearance_sync_cb: OnceLock<FilesAppearanceSyncFn>,
     pub open_files_cb: OnceLock<OpenFilesFn>,
+    pub open_new_files_cb: OnceLock<OpenFilesFn>,
     pub reveal_files_cb: OnceLock<RevealFilesFn>,
     pub open_shell_folder_cb: OnceLock<OpenShellFolderFn>,
     pub archive_prefs_sync_cb: OnceLock<ArchivePrefsSyncFn>,
@@ -503,6 +504,7 @@ pub struct ShellRuntime {
     pub shot_trigger_cb: OnceLock<Arc<dyn Fn(ShotTriggerAction) + Send + Sync>>,
     pub shot_prefs_changed_cb:
         OnceLock<Arc<dyn Fn(shell_win32::NanoShotPreferences) + Send + Sync>>,
+    pub shot_appearance_sync_cb: OnceLock<SurfaceWakeFn>,
     pub shot_toast_click_cb: OnceLock<Arc<dyn Fn(u32) -> bool + Send + Sync>>,
     pub radial_backdrop_sync_cb: OnceLock<Arc<dyn Fn(bool) + Send + Sync>>,
     pub surface_style_sync_cb:
@@ -623,6 +625,7 @@ pub struct ShellRuntime {
     pub(in crate::state) icon_tiles: AtomicBool,
     pub(in crate::state) show_apps_launcher: AtomicBool,
     pub(in crate::state) separate_spaces: AtomicBool,
+    pub(crate) dock_all_displays: AtomicBool,
     pub(in crate::state) dock_position: RwLock<DockEdge>,
     pub(in crate::state) dock_icon_size_dip: AtomicU32,
     pub(in crate::state) dock_magnify_percent: AtomicU32,

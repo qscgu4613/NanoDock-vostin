@@ -24,8 +24,9 @@ use crate::tokens::{
 
 use super::model::{
     AppsLauncherCallbacks, AppsLauncherCategory, AppsLauncherItem, LauncherSortMode,
+    StartMenuViewMode, StartSearchItem, StartSearchScope,
 };
-use crate::apps_launcher_classic::{Edit, EditHandler, Tile};
+use crate::apps_launcher_classic::{EditHandler, Tile};
 use super::scrollbar::{
     compute_scrollbar_thumb_metrics, first_visible_item_index_for_offset, scrollbar_thumb_color,
     scrollbar_thumb_rect_for, scrollbar_track_color,
@@ -83,6 +84,24 @@ pub struct AppsLauncherState {
     pub user_avatar: Option<Pixels>,
     pub renaming_app: Option<(String, TextEdit)>,
     pub sort_mode: LauncherSortMode,
+    /// Nano Start Menu browsing layout (`Grid` / `Grouped` / `List`).
+    pub view_mode: StartMenuViewMode,
+    /// When browsing in `Grouped` view, optional expanded category folder showing all its apps.
+    pub expanded_category_group: Option<AppsLauncherCategory>,
+    pub(crate) closing_category_group: Option<AppsLauncherCategory>,
+    pub(crate) group_folder_anim: AnalyticSpring1D,
+    pub(crate) group_folder_origin_offset: [f32; 2],
+    pub(crate) last_group_folder_poll_at: Option<f64>,
+    pub(crate) group_folder_live_opacity: Live<f32>,
+    pub(crate) group_folder_live_scale: Live<f32>,
+    pub(crate) group_folder_live_offset: Live<[f32; 2]>,
+    pub(crate) group_folder_backdrop_live_opacity: Live<f32>,
+    pub(crate) group_grid_live_opacity: Live<f32>,
+    pub(crate) group_grid_live_scale: Live<f32>,
+    /// Rich unified local search results for the Nano Start Menu (Apps, Files, Settings, Commands, Calc).
+    pub start_search_results: Vec<StartSearchItem>,
+    pub start_search_scope: StartSearchScope,
+    pub start_search_selected: usize,
     /// `true` = continuous scrolling mode, `false` = paged mode.
     pub scroll_mode: bool,
     pub floating_tiles: Vec<Tile>,
@@ -161,6 +180,21 @@ impl AppsLauncherState {
             user_avatar: None,
             renaming_app: None,
             sort_mode: LauncherSortMode::Manual,
+            view_mode: StartMenuViewMode::Grid,
+            expanded_category_group: None,
+            closing_category_group: None,
+            group_folder_anim: AnalyticSpring1D::normalized(0.0),
+            group_folder_origin_offset: [0.0, 0.0],
+            last_group_folder_poll_at: None,
+            group_folder_live_opacity: Live::new(0.0),
+            group_folder_live_scale: Live::new(0.24),
+            group_folder_live_offset: Live::new([0.0, 0.0]),
+            group_folder_backdrop_live_opacity: Live::new(0.0),
+            group_grid_live_opacity: Live::new(1.0),
+            group_grid_live_scale: Live::new(1.0),
+            start_search_results: Vec::new(),
+            start_search_scope: StartSearchScope::All,
+            start_search_selected: 0,
             scroll_mode: false,
             floating_tiles: Vec::new(),
             floating_edit: None,
@@ -393,6 +427,14 @@ impl AppsLauncherState {
                 adopt(filtered);
             }
             adopt(&mut self.recent_apps);
+            for item in self
+                .start_search_results
+                .iter_mut()
+                .filter(|item| item.id == app_id)
+            {
+                item.set_gpu_icon(handle.clone());
+                matched = true;
+            }
             if matched {
                 applied += 1;
             }
@@ -422,7 +464,7 @@ impl AppsLauncherState {
         }
     }
 
-    fn notify_visible_range_changed(&self) {
+    pub(super) fn notify_visible_range_changed(&self) {
         let idx = self.first_visible_item_index();
         self.last_reported_vis_idx.store(idx, Ordering::Relaxed);
         if let Some(cb) = &self.callbacks.on_visible_range_change {
@@ -508,6 +550,10 @@ impl AppsLauncherState {
         self.toolbar_menu_open = false;
         self.power_menu_open = false;
         self.renaming_app = None;
+        self.reset_group_folder_immediate();
+        self.start_search_results.clear();
+        self.start_search_scope = StartSearchScope::All;
+        self.start_search_selected = 0;
         self.floating_folder = None;
         self.floating_drag = None;
         self.floating_long_press = None;
@@ -594,6 +640,10 @@ impl AppsLauncherState {
         self.toolbar_menu_open = false;
         self.power_menu_open = false;
         self.renaming_app = None;
+        self.reset_group_folder_immediate();
+        self.start_search_results.clear();
+        self.start_search_scope = StartSearchScope::All;
+        self.start_search_selected = 0;
         self.floating_folder = None;
         self.floating_drag = None;
         self.floating_long_press = None;
@@ -621,10 +671,92 @@ impl AppsLauncherState {
         if let Some(classic) = &mut self.classic {
             classic.snap_settled();
         }
+        if self.expanded_category_group.is_some() {
+            self.group_folder_anim.snap(1.0);
+            self.closing_category_group = None;
+        } else {
+            self.group_folder_anim.snap(0.0);
+            self.closing_category_group = None;
+        }
+        self.last_group_folder_poll_at = None;
+        self.sync_group_folder_live();
         self.sync_scrollbar_visuals(true);
     }
 
+    /// Opens a category folder in `Grouped` view with the exact Launchpad spring zoom animation
+    /// originating from `origin_offset` relative to the Start Menu card center.
+    pub fn open_category_group(&mut self, cat: AppsLauncherCategory, origin_offset: [f32; 2]) {
+        self.expanded_category_group = Some(cat);
+        self.closing_category_group = None;
+        self.group_folder_origin_offset = origin_offset;
+        self.last_group_folder_poll_at = None;
+        self.context_menu_app_id = None;
+        self.toolbar_menu_open = false;
+        self.power_menu_open = false;
+        self.group_folder_anim.snap(0.0);
+        self.group_folder_anim.retarget(1.0);
+        self.sync_group_folder_live();
+    }
+
+    /// Closes the expanded category folder in `Grouped` view with Launchpad reverse-zoom animation.
+    pub fn close_category_group(&mut self) {
+        if let Some(active) = self.expanded_category_group.take() {
+            self.closing_category_group = Some(active);
+            self.last_group_folder_poll_at = None;
+            self.group_folder_anim.retarget(0.0);
+            self.sync_group_folder_live();
+        }
+    }
+
+    /// Resets any open/closing category folder immediately without animation.
+    pub(crate) fn reset_group_folder_immediate(&mut self) {
+        self.expanded_category_group = None;
+        self.closing_category_group = None;
+        self.group_folder_origin_offset = [0.0, 0.0];
+        self.last_group_folder_poll_at = None;
+        self.group_folder_anim.snap(0.0);
+        self.sync_group_folder_live();
+    }
+
+    /// Synchronizes GPU `Live` handles for Start Menu grouped folder zoom/fade (identical curve to
+    /// Launchpad `ClassicState::sync_folder_live`).
+    #[inline]
+    pub(crate) fn sync_group_folder_live(&self) {
+        let progress = self.group_folder_anim.pos.clamp(0.0, 1.0);
+        let (scale, offset, grid_scale) = if self.reduce_motion {
+            (1.0, [0.0, 0.0], 1.0)
+        } else {
+            let inv = 1.0 - progress;
+            (
+                0.24 + 0.76 * progress,
+                [
+                    self.group_folder_origin_offset[0] * inv,
+                    self.group_folder_origin_offset[1] * inv,
+                ],
+                1.0 + 0.035 * progress,
+            )
+        };
+        let folder_alpha = (progress * 1.45).clamp(0.0, 1.0);
+        let grid_alpha = (1.0 - progress * 1.35).clamp(0.0, 1.0);
+        self.group_folder_live_opacity.snap(folder_alpha);
+        self.group_folder_live_scale.snap(scale);
+        self.group_folder_live_offset.snap(offset);
+        self.group_folder_backdrop_live_opacity.snap(progress);
+        self.group_grid_live_opacity.snap(grid_alpha);
+        self.group_grid_live_scale.snap(grid_scale);
+    }
+
     pub(crate) fn dispatch_query_or_category_change(&mut self) {
+        if self.classic.is_none() && let Some(cb) = self.callbacks.on_start_search_sync.clone() {
+            if self.query.text.trim().is_empty() {
+                self.start_search_results.clear();
+                self.start_search_scope = StartSearchScope::All;
+                self.start_search_selected = 0;
+            } else {
+                self.start_search_results = cb(&self.query.text);
+                self.start_search_selected = 0;
+            }
+        }
         if let Some(cb) = self.callbacks.on_query_or_category_change_sync.clone() {
             let items = cb(&self.query.text, self.selected_category);
             self.set_filtered_apps(items);
@@ -644,6 +776,10 @@ impl AppsLauncherState {
         self.toolbar_menu_open = false;
         self.power_menu_open = false;
         self.renaming_app = None;
+        self.reset_group_folder_immediate();
+        self.start_search_results.clear();
+        self.start_search_scope = StartSearchScope::All;
+        self.start_search_selected = 0;
         self.floating_folder = None;
         self.floating_drag = None;
         self.floating_long_press = None;
@@ -666,6 +802,10 @@ impl AppsLauncherState {
         self.toolbar_menu_open = false;
         self.power_menu_open = false;
         self.renaming_app = None;
+        self.reset_group_folder_immediate();
+        self.start_search_results.clear();
+        self.start_search_scope = StartSearchScope::All;
+        self.start_search_selected = 0;
         self.floating_folder = None;
         self.floating_drag = None;
         self.floating_long_press = None;
@@ -789,185 +929,5 @@ impl AppsLauncherState {
         } else {
             false
         }
-    }
-
-    /// Maximum valid vertical scroll offset (DIPs) for the application grid (`>= 0.0`).
-    #[inline]
-    pub fn max_scroll_offset_y(&self) -> f32 {
-        (self.grid_content_height_dip() - self.grid_viewport_height_dip()).max(0.0)
-    }
-
-    /// Scrolls the application grid vertically by `wheel_dy` logical points (DIPs, matching Rune's
-    /// `WheelEvent::dy`: positive scrolls up toward `0.0`, negative scrolls down toward
-    /// `max_scroll_offset_y()`).
-    pub fn scroll_by_wheel(&mut self, wheel_dy: f32) {
-        if !wheel_dy.is_finite() || wheel_dy.abs() < 1e-4 {
-            return;
-        }
-        let prev_idx = self.first_visible_item_index();
-        let max_scroll = self.max_scroll_offset_y();
-        self.scroll_offset_y = (self.scroll_offset_y - wheel_dy).clamp(0.0, max_scroll);
-        if let Ok(mut pos) = self.live_scroll_pos.lock() {
-            pos.offset[1] = self.scroll_offset_y;
-        }
-        self.context_menu_app_id = None;
-        self.sync_scrollbar_visuals(true);
-        if self.first_visible_item_index() != prev_idx {
-            self.notify_visible_range_changed();
-        }
-    }
-
-    /// Moves keyboard selection one tile left in the application grid.
-    pub fn move_left(&mut self) {
-        let count = self.visible_apps().len();
-        if count == 0 {
-            return;
-        }
-        self.keyboard_nav_active = true;
-        self.context_menu_app_id = None;
-        self.selected_index = self.selected_index.saturating_sub(1).min(count - 1);
-        self.ensure_selected_visible();
-    }
-
-    /// Moves keyboard selection one tile right in the application grid.
-    pub fn move_right(&mut self) {
-        let count = self.visible_apps().len();
-        if count == 0 {
-            return;
-        }
-        self.keyboard_nav_active = true;
-        self.context_menu_app_id = None;
-        self.selected_index = (self.selected_index + 1).min(count - 1);
-        self.ensure_selected_visible();
-    }
-
-    /// Moves keyboard selection one grid row up (`-APPS_LAUNCHER_GRID_COLUMNS`).
-    pub fn move_up(&mut self) {
-        let count = self.visible_apps().len();
-        if count == 0 {
-            return;
-        }
-        self.keyboard_nav_active = true;
-        self.context_menu_app_id = None;
-        self.selected_index = self
-            .selected_index
-            .saturating_sub(APPS_LAUNCHER_GRID_COLUMNS)
-            .min(count - 1);
-        self.ensure_selected_visible();
-    }
-
-    /// Moves keyboard selection one grid row down (`+APPS_LAUNCHER_GRID_COLUMNS`).
-    pub fn move_down(&mut self) {
-        let count = self.visible_apps().len();
-        if count == 0 {
-            return;
-        }
-        self.keyboard_nav_active = true;
-        self.context_menu_app_id = None;
-        self.selected_index = (self.selected_index + APPS_LAUNCHER_GRID_COLUMNS).min(count - 1);
-        self.ensure_selected_visible();
-    }
-
-    /// Launches the currently selected visible application tile via `callbacks.on_launch_app`.
-    pub fn activate_selected(&self) {
-        let visible = self.visible_apps();
-        if let Some(item) = visible.get(self.selected_index)
-            && let Some(cb) = &self.callbacks.on_launch_app
-        {
-            cb(&item.id);
-        }
-    }
-
-    /// Opens the in-card right-click "Pin to Dock" / "Unpin from Dock" action menu for `app_id`
-    /// clamped safely inside the Apps Launcher card bounds.
-    pub fn open_tile_context_menu(
-        &mut self,
-        app_id: impl Into<String>,
-        anchor_x_dip: f32,
-        anchor_y_dip: f32,
-    ) {
-        self.toolbar_menu_open = false;
-        self.context_menu_app_id = Some(app_id.into());
-        self.context_menu_anchor_dip = [anchor_x_dip, anchor_y_dip];
-    }
-
-    /// Dismisses any open in-card tile context menu without closing the Apps Launcher window.
-    pub fn dismiss_tile_context_menu(&mut self) {
-        self.context_menu_app_id = None;
-        self.toolbar_menu_open = false;
-        self.power_menu_open = false;
-        self.query.focused = true;
-    }
-
-    pub fn effective_scroll_mode(&self) -> bool {
-        self.scroll_mode
-    }
-
-    pub fn set_floating_layout(&mut self, tiles: Vec<Tile>, edit: Option<EditHandler>) {
-        self.floating_tiles = tiles;
-        self.floating_edit = edit;
-        if let Some(folder) = self.floating_folder
-            && !matches!(self.floating_tiles.get(folder), Some(Tile::Folder { .. }))
-        {
-            self.floating_folder = None;
-        }
-    }
-
-    pub fn apply_floating_edit(&mut self, edit: Edit) {
-        if let Some(handler) = &self.floating_edit
-            && let Some(tiles) = handler(edit)
-        {
-            self.floating_tiles = tiles;
-            if let Some(folder) = self.floating_folder
-                && !matches!(self.floating_tiles.get(folder), Some(Tile::Folder { .. }))
-            {
-                self.floating_folder = None;
-            }
-        }
-    }
-
-    pub fn open_rename_dialog(&mut self, app_id: &str) {
-        self.context_menu_app_id = None;
-        self.toolbar_menu_open = false;
-        let current = self
-            .all_apps
-            .iter()
-            .find(|a| a.id == app_id)
-            .map(|a| a.title.clone())
-            .unwrap_or_default();
-        let mut edit = TextEdit::new(current);
-        edit.focused = true;
-        self.query.focused = false;
-        self.renaming_app = Some((app_id.to_owned(), edit));
-    }
-
-    fn ensure_selected_visible(&mut self) {
-        let prev_idx = self.first_visible_item_index();
-        let row_idx = self.selected_index / APPS_LAUNCHER_GRID_COLUMNS;
-        let row_pitch = APPS_LAUNCHER_TILE_HEIGHT_DIP + APPS_LAUNCHER_TILE_GAP_DIP;
-        let row_top = (row_idx as f32) * row_pitch;
-        let row_bottom = row_top + APPS_LAUNCHER_TILE_HEIGHT_DIP;
-        let viewport_h = self.grid_viewport_height_dip();
-        if row_top < self.scroll_offset_y {
-            self.scroll_offset_y = row_top;
-        } else if row_bottom > self.scroll_offset_y + viewport_h {
-            self.scroll_offset_y = (row_bottom - viewport_h).max(0.0);
-        }
-        self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, self.max_scroll_offset_y());
-        if self.first_visible_item_index() != prev_idx {
-            self.notify_visible_range_changed();
-        }
-    }
-
-    fn clamp_selection_and_scroll(&mut self) {
-        let count = self.visible_apps_count();
-        if count == 0 {
-            self.selected_index = 0;
-        } else if self.selected_index >= count {
-            self.selected_index = count - 1;
-        }
-        self.scroll_offset_y = self.scroll_offset_y.clamp(0.0, self.max_scroll_offset_y());
-        let _ = self.sync_virtual_row_window();
-        self.sync_scrollbar_visuals(true);
     }
 }

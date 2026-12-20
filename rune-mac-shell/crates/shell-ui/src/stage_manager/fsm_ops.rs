@@ -268,22 +268,16 @@ impl StageManagerEngine {
             ];
         }
         let recall = self.workspaces.get_mut(monitor).and_then(|ws| {
-            let candidate = ws
-                .desktop_revealed_stage
-                .take()
-                .or_else(|| ws.last_stowed_stage.take())
-                .or_else(|| ws.sidebar_lru.front().copied());
-            candidate.and_then(|saved_sid| {
-                if ws.groups.contains_key(&saved_sid) {
-                    let slot = ws.sidebar_lru.iter().position(|&id| id == saved_sid);
-                    Some((saved_sid, slot))
-                } else {
-                    None
-                }
-            })
+            let saved_sid = ws.desktop_revealed_stage.take()?;
+            if ws.groups.contains_key(&saved_sid) {
+                let slot = ws.sidebar_lru.iter().position(|&id| id == saved_sid);
+                Some((saved_sid, slot))
+            } else {
+                None
+            }
         });
         if let Some((saved_sid, slot)) = recall {
-            return self.switch_monitor_to_stage(monitor, saved_sid, slot, true);
+            return self.switch_monitor_to_stage(monitor, saved_sid, slot, false);
         }
         Vec::new()
     }
@@ -369,7 +363,7 @@ impl StageManagerEngine {
                 .workspaces
                 .get(monitor)
                 .and_then(|ws| ws.sidebar_lru.iter().position(|&id| id == target_sid));
-            self.switch_monitor_to_stage(monitor, target_sid, lru_pos, true)
+            self.switch_monitor_to_stage(monitor, target_sid, lru_pos, false)
         };
         (dead, eff)
     }
@@ -460,41 +454,14 @@ impl StageManagerEngine {
         ]
     }
 
-    /// Dock click integration when Stage Manager is active:
-    /// - Normal click on a background app switches its group onto the stage.
-    /// - `Alt + Click` pulls a running app's frontmost window directly into `active_stage`.
+    /// Dock click integration when Stage Manager is active (delegates to `fsm_fan_ops`).
     pub fn on_dock_app_click(
         &mut self,
         monitor: &str,
         app_key: &str,
         alt_held: bool,
     ) -> Vec<StageEffect> {
-        if !self.config.enabled || app_key.is_empty() {
-            return Vec::new();
-        }
-        let bg_target = self.workspaces.get(monitor).and_then(|ws| {
-            ws.sidebar_lru.iter().enumerate().find_map(|(pos, &sid)| {
-                ws.groups
-                    .get(&sid)
-                    .is_some_and(|g| g.app_keys.iter().any(|k| k == app_key))
-                    .then_some((sid, pos))
-            })
-        });
-        if alt_held {
-            return match bg_target {
-                Some((sid, _)) => self.merge_stage_into_active(monitor, sid),
-                None => Vec::new(),
-            };
-        }
-        if let Some(active_focus) = self.promote_active_stage_app_frontmost(monitor, app_key) {
-            return active_focus;
-        }
-        match bg_target {
-            Some((target_sid, slot)) => {
-                self.switch_monitor_to_stage(monitor, target_sid, Some(slot), false)
-            }
-            None => Vec::new(),
-        }
+        self.handle_dock_app_click_impl(monitor, app_key, alt_held)
     }
 
     /// Turns Stage Manager off and emits `ShowWindowGroup` effects to restore all cloaked groups.
@@ -585,6 +552,7 @@ impl StageManagerEngine {
         let Some(ws) = self.workspaces.get_mut(monitor) else {
             return Vec::new();
         };
+        let pre_switch_scroll = ws.scroll_offset;
         ws.desktop_revealed_stage = None;
         if !routed_to_origin {
             ws.sidebar_lru.retain(|&id| id != target_sid);
@@ -609,18 +577,10 @@ impl StageManagerEngine {
         let Some(ws) = self.workspaces.get(monitor) else {
             return Vec::new();
         };
-        let vis_incoming_slot = if in_place_swap {
-            vacated_slot_idx
-                .or(target_pos)
-                .and_then(|pos| pos.checked_sub(ws.scroll_offset))
-                .filter(|&v| v < super::fsm_types::STAGE_SIDEBAR_MAX_VISIBLE_GROUPS)
-        } else if prev_active.is_some() && !routed_to_origin {
-            Some(0)
-        } else {
-            target_pos
-                .and_then(|pos| pos.checked_sub(ws.scroll_offset))
-                .filter(|&v| v < super::fsm_types::STAGE_SIDEBAR_MAX_VISIBLE_GROUPS)
-        };
+        let vis_incoming_slot = vacated_slot_idx
+            .or(target_pos)
+            .and_then(|pos| pos.checked_sub(pre_switch_scroll))
+            .filter(|&v| v < super::fsm_types::STAGE_SIDEBAR_MAX_VISIBLE_GROUPS);
         let incoming_raw = ws
             .groups
             .get(&target_sid)

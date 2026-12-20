@@ -4,6 +4,60 @@ All notable changes to **NanoDock (`rune-mac-shell`)** are documented in this fi
 
 ---
 
+## [v0.2.4] - 2026-12-20
+
+# NanoDock v0.2.4 发布公告
+
+## 重点修复与体验优化
+
+- **彻底根治 `Win` 键开始菜单接管与 `Win+E` 修饰键卡死 / 吞键问题**：
+  - 重构低级键盘钩子（`WH_KEYBOARD_LL`）状态机为零合成 `Win DOWN` 架构，并通过原子化释放序列屏蔽原生开始菜单激活，彻底解决打开 Nano 开始菜单后再次按 `Win` 键弹出原生菜单、偶发普通按键被识别为 `Win` 组合热键以及关闭 NanoFiles 瞬间按 `Win+E` 被吞键的问题。
+- **修复内置更新器 HTTPS TLS 配置与自动更新崩溃问题**：
+  - 显式配置内置更新器使用 Windows `native-tls`（Schannel）并强制 HTTPS，彻底解决 `nanodock-updater` 后台检查更新触发 `Rustls ... feature is not enabled` panic 导致原生任务栏回弹的问题。
+- **NanoFiles 重命名、预览与交互体验优化**：
+  - 修复按 `F2` 行内重命名及重命名弹窗时按 `Esc` 无法退出、点击外部空白无法退出的问题（列表/网格/分栏视图统一支持，文件重命名默认仅选中主干名）。
+  - 新增文件行内快速预览、完善分栏视图与多窗口激活聚焦行为，并优化系统工具与 Windows 设置搜索索引。
+- **系统通知归属、安全中心真实图标与 Dock 右键菜单升级**：
+  - 蓝牙连接、可移动磁盘插入等系统告警在通知中心中的通知方名称改为「系统通知」（多语言本地化），不再显示为「NanoDock」。
+  - Windows 安全中心通知改为提取系统真实盾牌图标（兼容 Win11 现代版 `Microsoft.SecHealthUI` 与传统安全中心组件），不再回退为单字母 `S`。
+  - Dock 右键菜单新增「重启 NanoDock」与「退出 NanoDock」选项，并将 Dock 右键菜单单独升级为毛玻璃材质（不影响 Dock 本体、控制中心、通知中心或其他组件的液态玻璃材质）。
+- **启动台、台前调度、托盘菜单与 NanoShot 综合打磨**：
+  - 悬浮开始菜单新增内置搜索视图与导航，优化经典启动台与应用发现去重；改进多屏 Dock 合成、台前调度窗口过滤与托盘弹窗对齐，增强 NanoShot 历史记录浏览交互。
+
+## 下载与校验
+
+- **Windows 安装版（推荐）**：`NanoDock-v0.2.4-x64-Setup.exe`
+- **绿色便携版**：`NanoDock-v0.2.4-x64-portable.zip`
+- **完整性校验**：`SHA256SUMS.txt` / `latest.json`
+
+---
+
+# NanoDock v0.2.4 Release Notes
+
+## Key Fixes & Improvements
+
+- **Eliminated `Win`-Key Start Menu Leakage, `Win+E` Dropped Hotkeys & Stuck `Win` Modifiers**:
+  - Refactored the low-level keyboard hook (`WH_KEYBOARD_LL`) state machine to a zero-synthetic-`Win`-DOWN architecture with atomic mask release, permanently fixing native Start Menu popups on second `Win` press, dropped `Win+E` hotkeys immediately after closing NanoFiles, and stuck `Win` modifier keys turning ordinary keystrokes into shortcuts.
+- **Fixed Built-In Updater HTTPS TLS Panic**:
+  - Explicitly configured `ureq` to use Windows `native-tls` (Schannel) with HTTPS-only enforcement so background update checks in `nanodock-updater` never panic with `Rustls ... feature is not enabled` or trigger emergency native taskbar restoration.
+- **NanoFiles Rename, Preview & Interaction Fixes**:
+  - Fixed `F2` inline rename and rename modal dialogs ignoring `Esc` and outside blank-area clicks across List, Grid, and Columns views, with filename stem pre-selection.
+  - Added inline file preview, refined Columns view and window activation focus, and expanded Windows Settings & system tools search indexing.
+- **Notification Center Polish & Frosted Dock Context Menu**:
+  - Changed system device alerts (Bluetooth connections, removable disk insertions) to report as localized "System Notification" (`系统通知`) instead of "NanoDock".
+  - Extracted the real Windows Security shield icon for security notifications (supporting both modern Win11 `Microsoft.SecHealthUI` and legacy Security Health executables) instead of falling back to `"S"`.
+  - Added "Restart NanoDock" and "Quit NanoDock" items to the Dock right-click menu and switched only Dock context menus to Frosted Glass without altering any other component's material.
+- **Launcher, Stage Manager, Tray & NanoShot Refinements**:
+  - Added integrated search view and navigation in the Floating Start Menu, refined app discovery and Classic Launchpad behavior, improved multi-monitor Dock compositing, Stage Manager window filtering, Electron/CEF tray menu alignment, and NanoShot history interactions.
+
+## Artifacts
+
+- **Windows Installer (Recommended)**: `NanoDock-v0.2.4-x64-Setup.exe`
+- **Portable Archive**: `NanoDock-v0.2.4-x64-portable.zip`
+- **Checksums & Update Manifest**: `SHA256SUMS.txt`, `latest.json`
+
+---
+
 ## [v0.2.3] - 2026-12-19
 
 # NanoDock v0.2.3 发布公告

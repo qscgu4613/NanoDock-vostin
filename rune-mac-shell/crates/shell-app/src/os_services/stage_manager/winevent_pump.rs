@@ -22,10 +22,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
     EVENT_OBJECT_HIDE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
     EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND,
-    EVENT_SYSTEM_MOVESIZESTART, GetClassNameW, GetMessageW, HMENU, HSHELL_WINDOWDESTROYED,
-    IsWindowVisible, MSG, OBJID_WINDOW, PostThreadMessageW, RegisterClassExW,
-    RegisterShellHookWindow, RegisterWindowMessageW, TranslateMessage, WINDOW_EX_STYLE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_QUIT, WNDCLASSEXW, WNDCLASS_STYLES,
+    EVENT_SYSTEM_MOVESIZESTART, GetClassNameW, GetMessageW, GetParent, GetWindowThreadProcessId,
+    HMENU,
+    HSHELL_WINDOWDESTROYED, IsWindowVisible, MSG, OBJID_WINDOW, PostThreadMessageW,
+    RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, TranslateMessage,
+    WINDOW_EX_STYLE, WINEVENT_OUTOFCONTEXT, WM_QUIT, WNDCLASSEXW, WNDCLASS_STYLES,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WindowFromPoint,
 };
 use windows_core::w;
@@ -141,7 +142,11 @@ fn handle_stage_raw_mouse_button(bus: &LockFreeShellBus, btn_flags: u16, pt: (i3
 
 fn run_t2_pump(tid_thread: Arc<AtomicU32>) {
     tid_thread.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
-    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+    // Do NOT pass `WINEVENT_SKIPOWNPROCESS`: in-process managed application windows
+    // (NanoFiles, NanoMonitor, NanoSettings, NanoSearch, NanoAppManager, NanoArchive, Widgets)
+    // require live show/focus/minimize/movesize/destroy events in Stage Manager. Own-process
+    // shell overlays are filtered out in O(1) at the top of `stage_win_event_proc`.
+    let flags = WINEVENT_OUTOFCONTEXT;
     let mut hooks = [HWINEVENTHOOK::default(); 5];
     for (slot, &(min_ev, max_ev)) in hooks.iter_mut().zip(STAGE_WINEVENT_HOOK_RANGES.iter()) {
         *slot = unsafe {
@@ -228,6 +233,18 @@ unsafe extern "system" fn shell_hook_wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
+fn window_class_is(hwnd: HWND, expected: &str) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 64];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    if len <= 0 {
+        return false;
+    }
+    String::from_utf16_lossy(&buf[..len as usize]).eq_ignore_ascii_case(expected)
+}
+
 fn is_desktop_wallpaper_class(hwnd: HWND) -> bool {
     let mut buf = [0u16; 64];
     let len = unsafe { GetClassNameW(hwnd, &mut buf) };
@@ -235,10 +252,20 @@ fn is_desktop_wallpaper_class(hwnd: HWND) -> bool {
         return false;
     }
     let cls = String::from_utf16_lossy(&buf[..len as usize]);
-    cls.eq_ignore_ascii_case("Progman")
+    if cls.eq_ignore_ascii_case("Progman")
         || cls.eq_ignore_ascii_case("WorkerW")
         || cls.eq_ignore_ascii_case("SHELLDLL_DefView")
-        || cls.eq_ignore_ascii_case("SysListView32")
+    {
+        return true;
+    }
+    // Only treat `SysListView32` as desktop wallpaper when its direct parent is `SHELLDLL_DefView`
+    // (never matching list views inside regular Explorer/Win32 applications).
+    if cls.eq_ignore_ascii_case("SysListView32")
+        && let Ok(parent) = unsafe { GetParent(hwnd) }
+    {
+        return window_class_is(parent, "SHELLDLL_DefView");
+    }
+    false
 }
 
 impl Drop for WinEventPumpGuard {
@@ -268,10 +295,21 @@ unsafe extern "system" fn stage_win_event_proc(
     if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
         return;
     }
+    let raw = hwnd.0 as isize;
+    let mut pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == std::process::id()
+        && !shell_win32::is_own_app_window(raw)
+        && !matches!(event, EVENT_OBJECT_HIDE | EVENT_OBJECT_DESTROY)
+    {
+        return;
+    }
     if event == EVENT_OBJECT_CREATE && !unsafe { IsWindowVisible(hwnd).as_bool() } {
         return;
     }
-    let Some(ev) = filter_stage_winevent_for_bus(event, hwnd.0 as isize, id_object, id_child)
+    let Some(ev) = filter_stage_winevent_for_bus(event, raw, id_object, id_child)
     else {
         return;
     };

@@ -179,6 +179,7 @@ fn build_virtual_rows(
         .no_window_drag()
         .click_slop(4.0)
         .on_press(move |st: &mut NanoFilesState, tx: &mut Tx| {
+            st.finish_inline_rename(pane_idx);
             let mods = tx.mods();
             if !(mods.ctrl || mods.cmd || mods.shift) {
                 clear_pane_selection(st, pane_idx);
@@ -406,6 +407,7 @@ fn build_list_row(
         drag_is_dir,
     )
         .on_press(move |st: &mut NanoFilesState, tx: &mut Tx| {
+            st.finish_inline_rename(pane_idx);
             st.dismiss_popups();
             st.active_pane = pane_idx;
             let mods = tx.mods();
@@ -417,6 +419,10 @@ fn build_list_row(
             });
         })
         .on_double_press(move |st: &mut NanoFilesState, _tx: &mut Tx| {
+            if st.inline_rename_path.as_deref() == Some(open_path.as_str()) {
+                return;
+            }
+            st.finish_inline_rename(pane_idx);
             st.dismiss_popups();
             st.active_pane = pane_idx;
             st.dispatch(FilesAction::OpenEntry(pane_idx, open_path.clone()));
@@ -498,17 +504,16 @@ fn build_disclosure_slot(
         .child(icon(glyph, 10.0).color(color).a11y_hidden())
 }
 
-fn build_inline_rename_input(
+pub(super) fn build_inline_rename_input(
     state: &NanoFilesState,
     pane_idx: usize,
     path: &str,
     theme: &MacTheme,
     colors: &FilesColors,
 ) -> El {
-    let commit_path = path.to_owned();
     let palette = theme.palette();
     row()
-        .key("nanofiles-inline-rename-wrap")
+        .key(format!("nanofiles-inline-rename-wrap-{path}"))
         .grow(1.0)
         .shrink()
         .h(22.0)
@@ -517,10 +522,22 @@ fn build_inline_rename_input(
         .center_y()
         .fill(colors.content_bg)
         .border(1.5, theme.accent_color())
+        .hit()
+        .no_window_drag()
+        .on_press(|_: &mut NanoFilesState| {})
+        .on_mount(|_st: &mut NanoFilesState, tx: &mut Tx| {
+            tx.focus("nanofiles-inline-rename-input", false);
+        })
+        .on_focus_within_change(move |st: &mut NanoFilesState, within, _tx: &mut Tx| {
+            if !within && st.inline_rename_path.is_some() {
+                st.finish_inline_rename(pane_idx);
+            }
+        })
         .child(
             text_input(&state.inline_rename_edit, TextStyle::new(12.5, 480.0))
                 .key("nanofiles-inline-rename-input")
                 .single_line()
+                .select_all_on_focus(false)
                 .grow(1.0)
                 .shrink()
                 .color(palette.label_primary)
@@ -528,23 +545,14 @@ fn build_inline_rename_input(
                 .on_input_change(|st: &mut NanoFilesState, _tx: &mut Tx| {
                     st.inline_rename_draft = st.inline_rename_edit.text.clone();
                 })
-                .on_submit(move |st: &mut NanoFilesState, _tx: &mut Tx| {
-                    let draft = st.inline_rename_edit.text.trim().to_owned();
-                    st.inline_rename_path = None;
-                    if !draft.is_empty() {
-                        st.dispatch(FilesAction::CommitInlineRename(
-                            pane_idx,
-                            commit_path.clone(),
-                            draft,
-                        ));
-                    } else {
-                        st.dispatch(FilesAction::CancelInlineRename);
-                    }
+                .on_submit(move |st: &mut NanoFilesState, tx: &mut Tx| {
+                    st.finish_inline_rename(pane_idx);
+                    tx.focus("nanofiles-root", false);
                 })
-                .on_key(|st: &mut NanoFilesState, ev: &KeyEvent, _tx: &mut Tx| {
+                .on_input_key(|st: &mut NanoFilesState, ev: &KeyEvent, tx: &mut Tx| {
                     if ev.key == Key::Escape {
-                        st.inline_rename_path = None;
-                        st.dispatch(FilesAction::CancelInlineRename);
+                        st.cancel_inline_rename();
+                        tx.focus("nanofiles-root", false);
                         true
                     } else {
                         false

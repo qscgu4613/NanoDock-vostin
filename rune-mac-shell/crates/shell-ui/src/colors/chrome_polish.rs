@@ -28,7 +28,7 @@ pub(crate) fn launchpad_vignette_edge(dark: bool) -> Color {
 
 /// Backdrop dim alpha behind an expanded fullscreen Launchpad folder.
 pub(crate) fn launchpad_folder_dim_alpha(dark: bool) -> f32 {
-    if dark { 0.48 } else { 0.26 }
+    if dark { 0.48 } else { 0.06 }
 }
 
 /// Both themes use a charcoal veil above the native blur. Solid when transparency is reduced.

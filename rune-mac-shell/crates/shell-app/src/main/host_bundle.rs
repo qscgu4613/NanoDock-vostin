@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use crate::app::dock_compositor::DockCompositorState;
+use crate::app::dock_compositor::{DockCompositorState, SecondaryDocks};
 use crate::app::home_indicator_host::HomeIndicatorHost;
 use crate::app::menubar_compositor::{MenuBarCompositorState, SecondaryMenuBarHost};
 use crate::app::safety::{LiveServices, PostFrame0Gate};
@@ -22,6 +22,7 @@ use crate::widgets::SecondaryDesktopWidgetsHost;
 #[derive(Clone)]
 pub(super) struct ShellHostBundle {
     pub(super) live_services: Arc<Mutex<LiveServices>>,
+    pub(super) secondary_docks: Arc<Mutex<SecondaryDocks>>,
     pub(super) secondary_menubar_host: Arc<Mutex<SecondaryMenuBarHost>>,
     pub(super) home_indicator_host: Arc<Mutex<HomeIndicatorHost>>,
     pub(super) secondary_desktop_widgets_host: Arc<Mutex<SecondaryDesktopWidgetsHost>>,
@@ -40,6 +41,7 @@ impl ShellHostBundle {
     pub(super) fn new(hotkey_label: String, is_headless: bool) -> Self {
         Self {
             live_services: Arc::new(Mutex::new(LiveServices::empty())),
+            secondary_docks: Arc::new(Mutex::new(SecondaryDocks::default())),
             secondary_menubar_host: Arc::new(Mutex::new(SecondaryMenuBarHost::default())),
             home_indicator_host: Arc::new(Mutex::new(HomeIndicatorHost::default())),
             secondary_desktop_widgets_host: Arc::new(Mutex::new(

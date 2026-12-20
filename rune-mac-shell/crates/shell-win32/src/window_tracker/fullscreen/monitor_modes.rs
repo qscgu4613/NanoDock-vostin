@@ -118,9 +118,38 @@ pub fn classify_monitor_window_modes(
 #[derive(Default)]
 pub struct MonitorWindowSnapshot {
     pub modes: BTreeMap<isize, MonitorWindowMode>,
+    /// Only the foreground game owns edge suppression, even on a multi-monitor desktop.
+    pub game_monitor: Option<isize>,
+    pub fullscreen_watch: FullscreenWatch,
     pub maximized_monitors: HashSet<isize>,
     /// Every visible fullscreen or maximized application window, keyed by HWND.
     pub tray_covering_windows: HashMap<isize, isize>,
+}
+
+/// Cheap stale-event check: inspect only the previously fullscreen HWNDs.
+#[derive(Default)]
+pub struct FullscreenWatch {
+    foreground_hwnd: isize,
+    windows: Vec<(isize, RECT)>,
+}
+
+impl FullscreenWatch {
+    pub fn is_stale(&self) -> bool {
+        if self.windows.is_empty() {
+            return false;
+        }
+        if unsafe { GetForegroundWindow() }.0 as isize != self.foreground_hwnd {
+            return true;
+        }
+        let _dpi = crate::dpi::ThreadDpiAwarenessGuard::enter_per_monitor_v2();
+        self.windows.iter().any(|&(raw, frame)| {
+            let hwnd = HWND(raw as *mut _);
+            !unsafe { IsWindowVisible(hwnd) }.as_bool()
+                || unsafe { IsIconic(hwnd) }.as_bool()
+                || read_dwm_cloaked(hwnd) != 0
+                || query_window_frame_and_raw_rects(hwnd).is_none_or(|r| r.frame != frame)
+        })
+    }
 }
 
 fn classify_window_snapshot(
@@ -178,7 +207,8 @@ fn classify_window_snapshot(
         // classified as `BorderlessFullscreen`. Only in the startup transient before `rcWork` is
         // deducted (`work_top <= mon_top + 1`) is a standard DWM-overhanging captioned maximized
         // window (`is_zoomed && raw.top <= mon_top - 4 && (style & WS_CAPTION) != 0`) excluded.
-        let is_d3d_fg = exclusive_d3d_active && w.is_foreground;
+        let is_d3d_fg = exclusive_d3d_active && w.is_foreground
+            && super::predicates::rect_covers_monitor_with_tolerance(w.frame_rect, w.monitor_rect, 1);
         let inferred_menubar_px = (w.work_rect.1 - w.monitor_rect.1).max(28);
         let is_frontmost_on_mon =
             w.is_foreground || !topmost_mode_on_mon.contains_key(&w.monitor_id);
@@ -200,6 +230,11 @@ fn classify_window_snapshot(
             snapshot.tray_covering_windows.insert(w.hwnd, w.monitor_id);
         }
         if is_frontmost_on_mon && fullscreen {
+            if w.is_foreground && is_game_executable(w.exe_name) {
+                snapshot.game_monitor = Some(w.monitor_id);
+            }
+            let (left, top, right, bottom) = w.frame_rect;
+            snapshot.fullscreen_watch.windows.push((w.hwnd, RECT { left, top, right, bottom }));
             if is_d3d_fg {
                 modes.insert(w.monitor_id, MonitorWindowMode::ExclusiveD3DFullscreen);
             } else {
@@ -345,6 +380,32 @@ pub(super) fn read_process_exe_name(pid: u32) -> String {
         .and_then(|n| n.to_str())
         .unwrap_or("")
         .to_string()
+}
+
+// Exact image basenames only. Launchers, generic runtimes and store paths also host
+// non-games, so the Start menu's broad category keywords are unsuitable here.
+pub(super) fn is_game_executable(name: &str) -> bool {
+    const GAMES: &[&str] = &[
+        "cs2.exe", "dota2.exe", "Deadlock.exe", "League of Legends.exe",
+        "VALORANT-Win64-Shipping.exe", "Overwatch.exe", "TslGame.exe", "r5apex.exe",
+        "r5apex_dx12.exe", "FortniteClient-Win64-Shipping.exe", "RainbowSix.exe",
+        "RainbowSix_Vulkan.exe", "RainbowSix_DX11.exe", "EscapeFromTarkov.exe",
+        "bf2042.exe", "cod.exe", "DeltaForceClient-Win64-Shipping.exe",
+        "Marvel-Win64-Shipping.exe", "NarakaBladepoint.exe", "GenshinImpact.exe",
+        "YuanShen.exe", "StarRail.exe", "ZenlessZoneZero.exe", "BH3.exe",
+        "Minecraft.Windows.exe", "RobloxPlayerBeta.exe",
+        "Terraria.exe", "Stardew Valley.exe", "Palworld-Win64-Shipping.exe",
+        "GTA5.exe", "GTA5_Enhanced.exe", "RDR2.exe", "Cyberpunk2077.exe",
+        "eldenring.exe", "sekiro.exe", "darksoulsiii.exe", "b1-Win64-Shipping.exe",
+        "MonsterHunterWorld.exe", "MonsterHunterWilds.exe", "MonsterHunterRise.exe",
+        "ForzaHorizon5.exe", "witcher3.exe", "bg3.exe", "bg3_dx11.exe",
+        "HogwartsLegacy.exe", "helldivers2.exe", "Warframe.x64.exe",
+        "Destiny2.exe", "Diablo IV.exe", "Wow.exe", "WowClassic.exe",
+        "Hearthstone.exe", "StarCraft II.exe", "SC2_x64.exe", "ffxiv_dx11.exe",
+        "PathOfExile_x64.exe", "PathOfExileSteam.exe", "PathOfExile2.exe",
+        "RocketLeague.exe", "RustClient.exe", "WarThunder.exe", "WorldOfTanks.exe",
+    ];
+    GAMES.iter().any(|exe| name.eq_ignore_ascii_case(exe))
 }
 
 struct OwnedProbe {
@@ -626,6 +687,7 @@ pub fn query_monitor_window_snapshot(ignore_hwnds: &[isize]) -> MonitorWindowSna
         foreground_is_desktop_monitor,
         ignore_hwnds,
     );
+    snapshot.fullscreen_watch.foreground_hwnd = fg_raw;
     for desc in crate::dpi::enumerate_all_monitor_metrics() {
         snapshot.modes
             .entry(desc.hmonitor)
@@ -637,6 +699,33 @@ pub fn query_monitor_window_snapshot(ignore_hwnds: &[isize]) -> MonitorWindowSna
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edge_guard_requires_a_foreground_fullscreen_game() {
+        let monitor = (0, 0, 1920, 1080);
+        let mut window = MonitorWindowProbe {
+            hwnd: 5, monitor_id: 22, is_visible: true, is_foreground: true,
+            is_iconic: false, is_zoomed: false, is_own_process: false, cloaked: 0,
+            class_name: "SDL_app", exe_name: "CS2.EXE", style: 0, ex_style: 0,
+            raw_window_rect: None, frame_rect: monitor, monitor_rect: monitor,
+            work_rect: (0, 28, 1920, 1080), is_behind_desktop_or_wallpaper: false,
+        };
+        let guard = |w: &MonitorWindowProbe<'_>, d3d| {
+            classify_window_snapshot(std::slice::from_ref(w), d3d, None, &[]).game_monitor
+        };
+        assert_eq!(guard(&window, false), Some(22));
+        window.is_foreground = false;
+        assert_eq!(guard(&window, false), None);
+        window.is_foreground = true;
+        window.frame_rect = window.work_rect;
+        assert_eq!(guard(&window, false), None);
+        assert_eq!(guard(&window, true), None);
+        window.frame_rect = monitor;
+        for name in ["steam.exe", "WeGame.exe", "cs2.exe.bak", "chrome.exe", "javaw.exe", ""] {
+            window.exe_name = name;
+            assert_eq!(guard(&window, true), None);
+        }
+    }
 
     #[test]
     fn floating_foreground_keeps_visible_browser_coverage_until_it_leaves() {

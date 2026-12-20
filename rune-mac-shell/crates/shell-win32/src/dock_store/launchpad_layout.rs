@@ -342,8 +342,94 @@ impl Layout {
         true
     }
 
+    /// Groups newly discovered top-level Windows System Tools (IDs in `newly_added_util_ids`)
+    /// into the existing Utilities/System Tools folder (or creates one if `>= 2` newly added
+    /// system tools appeared while no such folder exists yet), leaving any tools the user
+    /// previously dragged out untouched.
+    pub fn group_newly_added_utilities(
+        &mut self,
+        newly_added_util_ids: &HashSet<&str>,
+        all_util_ids: &HashSet<&str>,
+        folder_name: &str,
+    ) -> bool {
+        if newly_added_util_ids.is_empty() {
+            return false;
+        }
+        let existing_folder_idx = self.items.iter().position(|item| match item {
+            Item::Folder { name, apps } => {
+                matches!(
+                    name.as_str(),
+                    "系统工具"
+                        | "系統工具"
+                        | "System Tools"
+                        | "实用程序与工具"
+                        | "實用程式與工具"
+                        | "Utilities & Tools"
+                        | "系统设置"
+                        | "系統設定"
+                        | "System Settings"
+                ) || name == folder_name
+                    || (!apps.is_empty()
+                        && apps.iter().all(|id| all_util_ids.contains(id.as_str())))
+            }
+            Item::App(_) => false,
+        });
+        let top_level_new: Vec<String> = self
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::App(id) if newly_added_util_ids.contains(id.as_str()) => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        if top_level_new.is_empty() {
+            return false;
+        }
+        if let Some(folder_idx) = existing_folder_idx {
+            let mut moved = Vec::new();
+            let mut adjusted_idx = folder_idx;
+            let mut idx = 0;
+            self.items.retain(|item| {
+                let keep =
+                    !matches!(item, Item::App(id) if newly_added_util_ids.contains(id.as_str()));
+                if !keep {
+                    if let Item::App(id) = item {
+                        moved.push(id.clone());
+                    }
+                    if idx < adjusted_idx {
+                        adjusted_idx -= 1;
+                    }
+                }
+                idx += 1;
+                keep
+            });
+            if let Some(Item::Folder { apps, .. }) = self.items.get_mut(adjusted_idx) {
+                for id in moved {
+                    if !apps.contains(&id) {
+                        apps.push(id);
+                    }
+                }
+            }
+            self.system_grouped = true;
+            self.utilities_grouped = true;
+            return true;
+        }
+        if top_level_new.len() < 2 {
+            return false;
+        }
+        self.items
+            .retain(|item| !matches!(item, Item::App(id) if newly_added_util_ids.contains(id.as_str())));
+        self.items.push(Item::Folder {
+            name: folder_name.to_owned(),
+            apps: top_level_new,
+        });
+        self.system_grouped = true;
+        self.utilities_grouped = true;
+        true
+    }
+
     /// Groups scattered top-level Windows Utilities & Tools (and legacy System Settings apps)
-    /// into a single folder (`实用程序与工具` / `Utilities & Tools`). Smoothly migrates any
+    /// into a single folder (`系统工具` / `System Tools`). Smoothly migrates any
     /// pre-existing auto-created `"系统设置"` / `"System Settings"` folder into the unified group.
     pub fn group_utilities_and_tools(
         &mut self,
@@ -356,6 +442,9 @@ impl Layout {
         let existing_folder_idx = self.items.iter().position(|item| match item {
             Item::Folder { name, apps } => {
                 name == folder_name
+                    || name == "系统工具"
+                    || name == "系統工具"
+                    || name == "System Tools"
                     || name == "实用程序与工具"
                     || name == "實用程式與工具"
                     || name == "Utilities & Tools"

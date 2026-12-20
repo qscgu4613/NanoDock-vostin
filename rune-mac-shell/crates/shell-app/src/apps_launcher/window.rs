@@ -192,7 +192,10 @@ impl AppsLauncherController {
         }
         self.dpi_scale = get_hwnd_dpi_scale(hwnd).max(0.5);
 
-        match HostBackdropController::attach_with_style(hwnd, BackdropStyle::popover()) {
+        match HostBackdropController::attach_with_style(
+            hwnd,
+            BackdropStyle::dock_liquid_glass(self.surface_style.blur_percent),
+        ) {
             Ok(mut controller) => {
                 let _ = controller.hide();
                 self.backdrop = Some(controller);
@@ -385,11 +388,18 @@ impl AppsLauncherController {
             (height - 2.0 * inset_px).max(0.0),
             (radius - inset_px).max(0.0),
         );
-        let _ = bd.set_blur_sigma(
-            shell_ui::surface_material::frost_radius_for_blur(self.surface_style.blur_percent)
-                * 0.5,
-        );
-        if let Err(err) = bd.update_circular_rounded_region(region, target_scale) {
+        let backdrop_blur = if self.fullscreen {
+            self.fullscreen_blur_percent
+        } else {
+            self.surface_style.blur_percent
+        };
+        let _ = bd.set_blur_sigma(shell_ui::dock::dock_frost_radius(backdrop_blur) * 0.5);
+        let res = if self.fullscreen {
+            bd.update_circular_rounded_region(region, target_scale)
+        } else {
+            bd.update_region(region, target_scale)
+        };
+        if let Err(err) = res {
             eprintln!("[shell-app] AppsLauncher backdrop update failed: {err}");
         }
     }
@@ -580,8 +590,9 @@ impl AppsLauncherController {
             self.surface_style = shell_ui::GlobalSurfaceStyle::from_flags(
                 s.preferences.frosted,
                 s.glass_style == shell_win32::dock_store::GlassStyle::Tinted,
-                s.preferences.blur,
+                s.preferences.effective_dock_blur(),
             );
+            self.fullscreen_blur_percent = s.preferences.blur;
             self.allow_screenshots = s.dock_allow_screenshots;
         }
         if !self.is_open || self.hwnd == 0 {

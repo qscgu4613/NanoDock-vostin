@@ -205,8 +205,8 @@ pub fn compute_physical_swapchain_size(
 
 /// Computes the exact monitor-local bounding rectangle for `StageSidebarWindow`:
 /// - `visible_slot_count == 0` -> `Hidden` (`SW_HIDE`)
-/// - `auto_hidden_occluded` -> `WakeStrip` (`14 × 160 DIP` along `edge`, vertically centered inside safe Y)
-/// - otherwise -> `Expanded` (`184 × desired_h` up to `6` visible slots, clamped to `[menubar_bottom + 8, dock_top - 8]`)
+/// - `auto_hidden_occluded` -> `WakeStrip` (`14 DIP` thin full-height edge wake strip spanning `[menubar_bottom + 8, dock_top - 8]`, with a subtle centered pill)
+/// - otherwise -> `Expanded` (`192 × desired_h` up to `6` visible slots, clamped to `[menubar_bottom + 8, dock_top - 8]`)
 pub fn compute_sidebar_window_bounds_dip(
     monitor_rect_dip: Rect2D,
     menubar_bottom_dip: f32,
@@ -233,12 +233,12 @@ pub fn compute_sidebar_window_bounds_dip(
 
     if auto_hidden_occluded {
         let strip_w = STAGE_SIDEBAR_WAKE_STRIP_WIDTH_DIP.min(mon_w);
-        let strip_h = STAGE_SIDEBAR_WAKE_STRIP_HEIGHT_DIP.min(safe_h);
+        let strip_h = safe_h.max(STAGE_SIDEBAR_WAKE_STRIP_HEIGHT_DIP.min(safe_h));
         let x = match edge {
             SidebarEdge::Left => 0.0,
             SidebarEdge::Right => (mon_w - strip_w).max(0.0),
         };
-        let y = safe_top + (safe_h - strip_h) * 0.5;
+        let y = safe_top;
         return SidebarWindowBoundsDip {
             mode: SidebarWindowMode::WakeStrip,
             rect_dip: Rect2D::from_xywh(x, y, strip_w, strip_h),

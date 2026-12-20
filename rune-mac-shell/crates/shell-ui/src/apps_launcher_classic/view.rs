@@ -39,7 +39,7 @@ impl<'a> Catalog<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum LaunchpadGlassRole {
+pub(crate) enum LaunchpadGlassRole {
     SearchBar,
     FolderTile,
     FolderPanel,
@@ -50,6 +50,7 @@ pub(super) fn configure_launchpad_liquid_spec(
     dark: bool,
     role: LaunchpadGlassRole,
 ) {
+    let tinted = spec.base_fills[0].0[3] > 0.01;
     spec.directional_specular_rim = true;
     // Fullscreen Launchpad sits atop its own `HostBackdropController` blur + dimmed veil;
     // keep `lip_bezel = false` so `OpticalPass` never routes Launchpad chrome or expanded
@@ -62,7 +63,27 @@ pub(super) fn configure_launchpad_liquid_spec(
         LaunchpadGlassRole::FolderPanel => spec.frost_radius.max(12.0),
         LaunchpadGlassRole::SearchBar | LaunchpadGlassRole::FolderTile => 0.0,
     };
+    if !dark {
+        // In Light Launchpad, Dock's downward-darkening Luminosity fill (`172.5/255`) combined
+        // with the translucent Launchpad surface shifts opened folders into murky dark gray.
+        // Use a unified luminous light glass coating across SearchBar, closed FolderTile, and
+        // expanded FolderPanel so opening a folder preserves a stable Light glass background.
+        let light_alpha = match (role, tinted) {
+            (LaunchpadGlassRole::SearchBar, true) => 0.42,
+            (LaunchpadGlassRole::SearchBar, false) => 0.30,
+            (_, true) => 0.48,
+            (_, false) => 0.36,
+        };
+        spec.base_fills = Default::default();
+        spec.base_fills[0] = (
+            [1.0, 1.0, 1.0, light_alpha],
+            macos_optical::FigmaBlendMode::Normal,
+        );
+    }
     if let Some(physical) = &mut spec.physical {
+        if !dark {
+            physical.tint_alpha = 0.0;
+        }
         match role {
             LaunchpadGlassRole::SearchBar => {
                 physical.frost_mix = 0.0;
@@ -94,7 +115,7 @@ pub(super) fn configure_launchpad_liquid_spec(
 /// Applies the project's canonical Liquid Glass (`SurfaceMaterial` -> `base_liquid_glass_spec`)
 /// for Launchpad search bar, folder preview tiles, and expanded folder panels, with automatic
 /// Frosted and Reduce Transparency fallbacks.
-fn launchpad_glass(
+pub(crate) fn launchpad_glass(
     base: El,
     s: &AppsLauncherState,
     scale: f32,
@@ -931,5 +952,11 @@ pub(super) fn fullscreen(
     if let Some(modal) = build_rename_modal(s, size, scene.scale) {
         root = root.child(modal);
     }
-    root
+    root.on_drop_files(|state: &mut AppsLauncherState, paths, _| {
+        if !paths.is_empty()
+            && let Some(cb) = &state.callbacks.on_drop_add_apps
+        {
+            cb(paths.to_vec());
+        }
+    })
 }

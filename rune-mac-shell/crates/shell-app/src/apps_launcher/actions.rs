@@ -296,6 +296,11 @@ impl AppsLauncherController {
         action: LauncherToolbarAction,
         runtime: &Arc<ShellRuntime>,
     ) {
+        if action == LauncherToolbarAction::AddApps {
+            self.close(runtime);
+            runtime.open_add_apps_dialog();
+            return;
+        }
         if action == LauncherToolbarAction::OpenSettings {
             self.close(runtime);
             runtime.open_settings_page(3);
@@ -330,7 +335,7 @@ impl AppsLauncherController {
                 super::classic::save_layout_async(path, per_page, layout);
                 return;
             }
-            LauncherToolbarAction::OpenSettings => unreachable!(),
+            LauncherToolbarAction::AddApps | LauncherToolbarAction::OpenSettings => unreachable!(),
         }
 
         super::classic::save_layout_async(path.clone(), per_page, layout.clone());
@@ -453,6 +458,33 @@ pub fn build_apps_launcher_callbacks(
         }
     });
 
+    let rt_ssearch = Arc::clone(&runtime);
+    let ctrl_ssearch = Arc::clone(&controller);
+    let on_start_search_sync = Arc::new(move |query: &str| {
+        if let Ok(mut ctrl) = ctrl_ssearch.lock() {
+            ctrl.run_start_search_sync(query, &rt_ssearch)
+        } else {
+            Vec::new()
+        }
+    });
+
+    let rt_sact = Arc::clone(&runtime);
+    let ctrl_sact = Arc::clone(&controller);
+    let on_start_search_action =
+        Arc::new(move |item_id: &str, action: shell_ui::StartSearchAction| {
+            if let Ok(mut ctrl) = ctrl_sact.lock() {
+                ctrl.execute_start_search_action(item_id, action, &rt_sact);
+            }
+        });
+
+    let rt_vmode = Arc::clone(&runtime);
+    let ctrl_vmode = Arc::clone(&controller);
+    let on_view_mode_change = Arc::new(move |mode: shell_ui::StartMenuViewMode| {
+        if let Ok(ctrl) = ctrl_vmode.lock() {
+            ctrl.handle_view_mode_change(mode, &rt_vmode);
+        }
+    });
+
     let rt_launch = Arc::clone(&runtime);
     let ctrl_launch = Arc::clone(&controller);
     let on_launch_app = Arc::new(move |app_id: &str| {
@@ -533,6 +565,13 @@ pub fn build_apps_launcher_callbacks(
         }
     });
 
+    let rt_drop = Arc::clone(&runtime);
+    let on_drop_add_apps = Arc::new(move |paths: Vec<PathBuf>| {
+        if !paths.is_empty() {
+            let _ = rt_drop.add_custom_apps_to_launchpad(&paths);
+        }
+    });
+
     let rt_start = Arc::clone(&runtime);
     let ctrl_start = Arc::clone(&controller);
     let on_start_menu_action = Arc::new(move |action: StartMenuAction| {
@@ -563,6 +602,9 @@ pub fn build_apps_launcher_callbacks(
     AppsLauncherCallbacks {
         on_query_or_category_change: None,
         on_query_or_category_change_sync: Some(on_query_or_category_change_sync),
+        on_start_search_sync: Some(on_start_search_sync),
+        on_start_search_action: Some(on_start_search_action),
+        on_view_mode_change: Some(on_view_mode_change),
         on_launch_app: Some(on_launch_app),
         on_toggle_pin_app: Some(on_toggle_pin_app),
         on_open_in_folder: Some(on_open_in_folder),
@@ -571,6 +613,7 @@ pub fn build_apps_launcher_callbacks(
         on_show_properties: Some(on_show_properties),
         on_uninstall_app: Some(on_uninstall_app),
         on_toolbar_action: Some(on_toolbar_action),
+        on_drop_add_apps: Some(on_drop_add_apps),
         on_start_menu_action: Some(on_start_menu_action),
         on_dismiss: Some(on_dismiss),
         on_visible_range_change: Some(on_visible_range_change),

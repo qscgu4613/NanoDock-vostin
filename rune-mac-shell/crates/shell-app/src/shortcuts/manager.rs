@@ -277,21 +277,24 @@ impl ShortcutManager {
     pub fn apply_settings(&self, runtime: &Arc<ShellRuntime>, cfg: &ShortcutSettings) {
         let _lifecycle = self.lifecycle_lock.lock().unwrap_or_else(|e| e.into_inner());
         let is_recording = self.recording_action.load(Ordering::Acquire) != RECORDING_NONE;
-        // Release existing Win32 hotkeys and reversible Win+E hook first so re-registration and
-        // occupancy probing never collide with our own previous registrations.
+        // Release existing Win32 RegisterHotKey registrations first so re-registration and
+        // occupancy probing never collide with our own previous registrations. Keep the shared
+        // WH_KEYBOARD_LL hooks (Win+E / solo Win) alive unless we are entering recording mode
+        // or their desired/live state actually changed, avoiding needless thread teardowns and
+        // brief interception gaps when unrelated shortcuts change.
         if let Ok(mut guard_slot) = self.keyboard_guard.lock() {
             *guard_slot = None;
-        }
-        if let Ok(mut win_e_slot) = self.win_e_guard.lock() {
-            *win_e_slot = None;
-        }
-        if let Ok(mut win_start_slot) = self.win_start_guard.lock() {
-            *win_start_slot = None;
         }
         if let Ok(mut mid_slot) = self.radial_middle_chord.lock() {
             *mid_slot = None;
         }
         if is_recording {
+            if let Ok(mut win_e_slot) = self.win_e_guard.lock() {
+                *win_e_slot = None;
+            }
+            if let Ok(mut win_start_slot) = self.win_start_guard.lock() {
+                *win_start_slot = None;
+            }
             return;
         }
 
@@ -361,9 +364,7 @@ impl ShortcutManager {
         }
 
         let files_prefs = runtime.files_preferences();
-        if files_prefs.enabled && files_prefs.intercept_win_e && !runtime.is_headless {
-            self.install_win_e_hook();
-        }
+        let want_win_e = files_prefs.enabled && files_prefs.intercept_win_e && !runtime.is_headless;
         let intercept_win_start = runtime
             .settings_store
             .lock()
@@ -371,13 +372,56 @@ impl ShortcutManager {
             .settings()
             .preferences
             .intercept_win_start_menu;
-        if intercept_win_start && !runtime.is_headless {
-            self.install_win_start_menu_hook();
-        }
+        let want_win_start = intercept_win_start && !runtime.is_headless;
+
+        self.reconcile_win_e_hook(want_win_e);
+        self.reconcile_win_start_menu_hook(want_win_start);
 
         if let Ok(mut slot) = self.statuses.lock() {
             *slot = statuses;
         }
+    }
+
+    fn reconcile_win_e_hook(&self, want: bool) {
+        if !want {
+            if let Ok(mut win_e_slot) = self.win_e_guard.lock() {
+                *win_e_slot = None;
+            }
+            return;
+        }
+        let already_live = self
+            .win_e_guard
+            .lock()
+            .is_ok_and(|slot| slot.is_some())
+            && WinEHotkeyHook::installed();
+        if already_live {
+            return;
+        }
+        if let Ok(mut win_e_slot) = self.win_e_guard.lock() {
+            *win_e_slot = None;
+        }
+        self.install_win_e_hook();
+    }
+
+    fn reconcile_win_start_menu_hook(&self, want: bool) {
+        if !want {
+            if let Ok(mut slot) = self.win_start_guard.lock() {
+                *slot = None;
+            }
+            return;
+        }
+        let already_live = self
+            .win_start_guard
+            .lock()
+            .is_ok_and(|slot| slot.is_some())
+            && WinStartMenuHook::installed();
+        if already_live {
+            return;
+        }
+        if let Ok(mut slot) = self.win_start_guard.lock() {
+            *slot = None;
+        }
+        self.install_win_start_menu_hook();
     }
 
     fn install_win_e_hook(&self) {

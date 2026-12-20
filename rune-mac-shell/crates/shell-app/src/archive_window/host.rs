@@ -378,10 +378,25 @@ fn attach_live_archive_lifecycle(
             if let Some(hwnd) = extract_win32_hwnd(wh) {
                 prepare_archive_hwnd(hwnd);
                 if let Ok(mut ctrl) = ctrl_open.lock() {
+                    let prev = ctrl.archive_hwnd;
                     ctrl.archive_hwnd = hwnd;
                     ctrl.archive_open = true;
+                    if prev != 0 && prev != hwnd {
+                        shell_win32::unregister_own_app_window(prev);
+                        if let Some(rt) = ctrl.runtime.as_ref().and_then(Weak::upgrade) {
+                            rt.notify_stage_manager_own_app_closed(prev);
+                        }
+                    }
+                    shell_win32::register_own_app_window(
+                        hwnd,
+                        shell_win32::OwnAppWindowSpec::new(
+                            shell_win32::OWN_APP_ID_ARCHIVE,
+                            "NanoArchive",
+                        ),
+                    );
                     if let Some(rt) = ctrl.runtime.as_ref().and_then(Weak::upgrade) {
-                        rt.register_own_hwnd(hwnd);
+                        rt.request_tracker_refresh(false);
+                        rt.notify_stage_manager_own_app_shown(hwnd);
                     }
                     ctrl.drop_target = install_drop_target(hwnd, &ctrl_open);
                     ctrl.refresh_vault_and_assoc();
@@ -395,10 +410,12 @@ fn attach_live_archive_lifecycle(
                 ctrl.archive_open = false;
                 ctrl.drop_target = None;
                 ctrl.index_cache.clear();
-                if old != 0
-                    && let Some(rt) = ctrl.runtime.as_ref().and_then(Weak::upgrade)
-                {
-                    rt.unregister_own_hwnd(old);
+                if old != 0 {
+                    shell_win32::unregister_own_app_window(old);
+                    if let Some(rt) = ctrl.runtime.as_ref().and_then(Weak::upgrade) {
+                        rt.request_tracker_refresh(false);
+                        rt.notify_stage_manager_own_app_closed(old);
+                    }
                 }
                 ctrl.maybe_quit_standalone();
             }
@@ -418,11 +435,26 @@ fn attach_live_wizard_lifecycle(
             if let Some(hwnd) = extract_win32_hwnd(wh) {
                 prepare_archive_hwnd(hwnd);
                 if let Ok(mut ctrl) = ctrl_open.lock() {
+                    let prev = ctrl.wizard_hwnd;
                     ctrl.wizard_hwnd = hwnd;
                     ctrl.wizard_window_handle = Some(wh.clone());
                     ctrl.wizard_open = true;
+                    if prev != 0 && prev != hwnd {
+                        shell_win32::unregister_own_app_window(prev);
+                        if let Some(rt) = ctrl.runtime.as_ref().and_then(Weak::upgrade) {
+                            rt.notify_stage_manager_own_app_closed(prev);
+                        }
+                    }
+                    shell_win32::register_own_app_window(
+                        hwnd,
+                        shell_win32::OwnAppWindowSpec::new(
+                            shell_win32::OWN_APP_ID_ARCHIVE,
+                            "NanoArchive",
+                        ),
+                    );
                     if let Some(rt) = ctrl.runtime.as_ref().and_then(Weak::upgrade) {
-                        rt.register_own_hwnd(hwnd);
+                        rt.request_tracker_refresh(false);
+                        rt.notify_stage_manager_own_app_shown(hwnd);
                     }
                     ctrl.wizard_drop_target = install_wizard_drop_target(hwnd, &ctrl_open);
                 }
@@ -435,10 +467,12 @@ fn attach_live_wizard_lifecycle(
                 ctrl.wizard_window_handle = None;
                 ctrl.wizard_open = false;
                 ctrl.wizard_drop_target = None;
-                if old != 0
-                    && let Some(rt) = ctrl.runtime.as_ref().and_then(Weak::upgrade)
-                {
-                    rt.unregister_own_hwnd(old);
+                if old != 0 {
+                    shell_win32::unregister_own_app_window(old);
+                    if let Some(rt) = ctrl.runtime.as_ref().and_then(Weak::upgrade) {
+                        rt.request_tracker_refresh(false);
+                        rt.notify_stage_manager_own_app_closed(old);
+                    }
                 }
                 ctrl.maybe_quit_standalone();
             }

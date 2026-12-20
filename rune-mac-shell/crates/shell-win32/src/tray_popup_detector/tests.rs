@@ -1132,3 +1132,103 @@ fn tray_menu_align_handles_cross_monitor_offscreen_misaligned_and_candidate_filt
     assert!(!is_tray_menu_align_candidate(&overlapped));
     assert!(!is_tray_menu_align_candidate(&captioned));
 }
+
+/// Electron / NTQQ custom tray menus often fire `EVENT_OBJECT_SHOW` while still `0x0` / `1x1`
+/// (before DOM layout finishes) or briefly at the target origin, and then call `setBounds` to
+/// move upward offscreen (`y = cursor_y - height < 0`) via `EVENT_OBJECT_LOCATIONCHANGE`.
+/// Verify both sequences are aligned beneath the clicked icon and that bounded offscreen rescues
+/// survive multi-pass repositioning without infinite looping.
+#[test]
+fn tray_menu_align_handles_electron_deferred_layout_and_upward_reposition() {
+    let qq_pid = 8888u32;
+    let menubar = ScreenRectPx::new(0, 0, 1920, 32);
+    let icon = ScreenRectPx::new(1690, 0, 1714, 32); // cx = 1702
+    let work = ScreenRectPx::new(0, 32, 1920, 1080);
+
+    // Case 1: SHOW arrives at 1x1 -> recorded as pending; LOCATIONCHANGE materializes 180x260
+    // offscreen above the top edge (`y = -224..36`) -> immediately aligned to `(1612, 34)`.
+    let mut fsm = TrayMenuMenubarAlignFsm::arm(
+        HashSet::from([qq_pid]),
+        menubar,
+        icon,
+        work,
+        HashSet::new(),
+        1_000,
+    );
+    let menu_hwnd = 0x55AA_0001isize;
+    assert!(
+        fsm.on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            qq_pid,
+            menu_hwnd,
+            ScreenRectPx::new(1700, 16, 1701, 17),
+            1_020,
+        ))
+        .is_none()
+    );
+    assert!(fsm.should_probe_location_change(menu_hwnd, 1_045));
+    let mv = fsm
+        .on_event(&align_ev(
+            WINEVENT_OBJECT_LOCATIONCHANGE,
+            qq_pid,
+            menu_hwnd,
+            ScreenRectPx::new(1612, -224, 1792, 36),
+            1_045,
+        ))
+        .expect("materialized offscreen-above-top Electron menu must be aligned");
+    assert_eq!(
+        mv,
+        TrayMenuAlignMove {
+            hwnd: menu_hwnd,
+            x: 1612,
+            y: 34,
+        }
+    );
+
+    // Case 2: SHOW lands within tolerance (`moves == 0`), then 25 ms later Electron computes DOM
+    // height and pushes the menu upward to `y = -224` -> caught on LOCATIONCHANGE!
+    let mut fsm2 = TrayMenuMenubarAlignFsm::arm(
+        HashSet::from([qq_pid]),
+        menubar,
+        icon,
+        work,
+        HashSet::new(),
+        2_000,
+    );
+    let menu_hwnd2 = 0x55AA_0002isize;
+    assert!(
+        fsm2.on_event(&align_ev(
+            WINEVENT_OBJECT_SHOW,
+            qq_pid,
+            menu_hwnd2,
+            ScreenRectPx::new(1612, 34, 1792, 294),
+            2_015,
+        ))
+        .is_none()
+    );
+    assert!(!fsm2.has_moved(menu_hwnd2));
+    assert!(fsm2.should_probe_location_change(menu_hwnd2, 2_040));
+    let mv2 = fsm2
+        .on_event(&align_ev(
+            WINEVENT_OBJECT_LOCATIONCHANGE,
+            qq_pid,
+            menu_hwnd2,
+            ScreenRectPx::new(1612, -224, 1792, 36),
+            2_040,
+        ))
+        .expect("upward reposition after in-tolerance SHOW must be aligned");
+    assert_eq!(
+        mv2,
+        TrayMenuAlignMove {
+            hwnd: menu_hwnd2,
+            x: 1612,
+            y: 34,
+        }
+    );
+
+    // Case 3: Bounded offscreen-top rescue budget stops cleanly after 12 emergency rescues.
+    for _ in 0..12 {
+        assert!(fsm2.try_consume_offscreen_top_rescue(menu_hwnd2));
+    }
+    assert!(!fsm2.try_consume_offscreen_top_rescue(menu_hwnd2));
+}

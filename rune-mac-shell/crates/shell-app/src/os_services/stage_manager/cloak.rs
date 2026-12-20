@@ -450,7 +450,12 @@ pub fn cloak_window_zero_flicker(
         0
     };
 
-    let dcomp_unreliable = window_has_unreliable_layered_dcomp(hwnd);
+    // In-process NanoDock app windows use `WS_EX_NOREDIRECTIONBITMAP` (DirectComposition).
+    // Never fall through to `try_cloak_dwm_fallback` (`DWMWA_CLOAK = 1`), which succeeds for
+    // own-process windows and would leave an invisible hit-testing wall on the desktop while
+    // causing `WindowTracker` to evict the window from the Dock. Minimize cleanly instead.
+    let dcomp_unreliable =
+        window_has_unreliable_layered_dcomp(hwnd) || shell_win32::is_own_app_window(raw_hwnd);
     if !is_elevated_uipi && !dcomp_unreliable {
         if try_cloak_layered_alpha(
             raw_hwnd,

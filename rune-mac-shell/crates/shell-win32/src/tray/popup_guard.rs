@@ -43,6 +43,10 @@ pub use discovery::{
     snapshot_tray_app_visible_hwnds,
 };
 pub(crate) use discovery::is_tray_popup_or_flyout_candidate;
+#[cfg(test)]
+pub(super) use discovery::{
+    is_compact_electron_or_cef_tray_popup, is_offscreen_above_monitor_tray_popup,
+};
 #[allow(unused_imports)]
 pub(super) use discovery::{
     LiveTrayPopupWindow, collect_tray_entry_tree_pids, enumerate_live_tray_popups_filtered,
@@ -60,8 +64,8 @@ pub(crate) use foreground::{
 };
 #[allow(unused_imports)]
 pub(super) use foreground::{
-    MK_LBUTTON_FLAG, MK_RBUTTON_FLAG, is_tray_menu_hwnd_app_managed, record_tray_menu_owner,
-    restore_foreground_after_silent_tray_handoff,
+    MK_LBUTTON_FLAG, MK_RBUTTON_FLAG, record_tray_menu_owner,
+    restore_foreground_after_silent_tray_handoff, should_yield_tray_menu_hwnd,
 };
 
 pub use stabilize::{
@@ -318,9 +322,8 @@ fn known_popups_need_rescan(state: &PopupGuardLoopState) -> bool {
         if let Some(mb) = state.menubar_rect_px {
             let mut rc = RECT::default();
             if unsafe { GetWindowRect(h, &mut rc) }.is_ok()
-                && rc.top < mb.bottom
-                && rc.right > mb.left
-                && rc.left < mb.right
+                && (rc.top < mb.top
+                    || (rc.top < mb.bottom && rc.right > mb.left && rc.left < mb.right))
             {
                 return true;
             }

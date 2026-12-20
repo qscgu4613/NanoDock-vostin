@@ -585,8 +585,21 @@ fn build_floating_folder_panel_material(
                 .clamp(20, crate::surface_material::LIQUID_GLASS_MAX_CARD_BLUR_PERCENT),
             macos_kit::theme::GlassBackdropMode::InWindowBlur,
         );
-        s_spec.frost_radius = s_spec.frost_radius.max(10.0);
+        s_spec.lip_bezel = false;
+        s_spec.frost_radius = s_spec.frost_radius.max(14.0);
+        if !ctx.dark {
+            let light_alpha = if s.surface_style.glass_tinted { 0.56 } else { 0.44 };
+            s_spec.base_fills = Default::default();
+            s_spec.base_fills[0] = (
+                [1.0, 1.0, 1.0, light_alpha],
+                macos_optical::FigmaBlendMode::Normal,
+            );
+        }
         if let Some(physical) = &mut s_spec.physical {
+            physical.frost_mix = 0.85;
+            if !ctx.dark {
+                physical.tint_alpha = 0.0;
+            }
             physical.bezel_width_pt = 14.0;
             physical.glass_thickness_pt = 20.0;
             physical.specular_opacity = if ctx.dark { 0.86 } else { 0.90 };

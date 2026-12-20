@@ -108,24 +108,21 @@ fn try_reverse_active_genie_session(app_id: &str, rt_click: &Arc<ShellRuntime>) 
     false
 }
 
-fn try_open_own_managed_app(app_id: &str, rt: &ShellRuntime) -> bool {
+fn try_open_own_managed_app(app_id: &str, rt: &ShellRuntime, force_new: bool) -> bool {
     let trimmed = app_id.trim();
-    if rt.open_managed_window(trimmed) {
+    if if force_new {
+        rt.open_new_managed_window(trimmed)
+    } else {
+        rt.open_managed_window(trimmed)
+    } {
         return true;
     }
-    if trimmed.eq_ignore_ascii_case(shell_win32::OWN_APP_ID_WIDGETS) {
-        for hwnd in shell_win32::own_app_hwnds_for_id(shell_win32::OWN_APP_ID_WIDGETS) {
-            if shell_win32::is_window_minimized(hwnd) {
-                let _ = shell_win32::restore_or_reopen_hwnd(hwnd, None);
-            }
-        }
-        if let Some(gallery) = std::sync::OnceLock::get(&rt.widget_gallery) {
-            rt.sync_widget_gallery_appearance();
-            gallery.open();
-            gallery.show();
-            gallery.focus();
-            return true;
-        }
+    if trimmed.eq_ignore_ascii_case(shell_win32::OWN_APP_ID_WIDGETS)
+        && let Some(gallery) = std::sync::OnceLock::get(&rt.widget_gallery)
+    {
+        rt.sync_widget_gallery_appearance();
+        crate::app::standalone::present_own_app_window(gallery, shell_win32::OWN_APP_ID_WIDGETS);
+        return true;
     }
     false
 }
@@ -136,7 +133,7 @@ fn launch_dock_app_or_reopen(
     dock_handle: &rune::AppHandle<DockState>,
 ) {
     let _ = rt_click.advance_focus_intent_gen();
-    if try_open_own_managed_app(&input.app_id, rt_click) {
+    if try_open_own_managed_app(&input.app_id, rt_click, false) {
         return;
     }
     let entry_opt = rt_click.find_dock_entry_by_app_id(&input.app_id);
@@ -474,12 +471,18 @@ pub(crate) fn execute_dock_app_click(
     if !shell_win32::global_genie_click_bounce_filter_accept(app_id, Instant::now()) {
         return;
     }
+    let modifiers = read_dock_click_modifiers();
+    let shift_only = modifiers.shift && !modifiers.ctrl && !modifiers.win && !modifiers.alt;
     if let Some(entry) = rt_click.find_dock_entry_by_app_id(app_id) {
         if shell_win32::icons::dock_art::is_file_manager(&entry)
             && rt_click.should_route_dock_finder_to_files()
         {
             let _ = rt_click.advance_focus_intent_gen();
-            rt_click.open_files(None);
+            if shift_only {
+                rt_click.open_new_files(None);
+            } else {
+                rt_click.open_files(None);
+            }
             return;
         }
         if rt_click.files_preferences().enabled
@@ -490,15 +493,18 @@ pub(crate) fn execute_dock_app_click(
                 .filter(|p| p.is_dir())
         {
             let _ = rt_click.advance_focus_intent_gen();
-            rt_click.open_files(Some(dir.to_path_buf()));
+            if shift_only {
+                rt_click.open_new_files(Some(dir.to_path_buf()));
+            } else {
+                rt_click.open_files(Some(dir.to_path_buf()));
+            }
             return;
         }
     }
-    let modifiers = read_dock_click_modifiers();
     // Shift + Left Click explicitly requests a fresh instance (multi-instance escape hatch),
     // skipping Genie minimize/restore and Single-Instance Reuse wake checks.
-    if modifiers.shift && !modifiers.ctrl && !modifiers.win && !modifiers.alt {
-        if try_open_own_managed_app(app_id, rt_click) {
+    if shift_only {
+        if try_open_own_managed_app(app_id, rt_click, true) {
             return;
         }
         execute_shift_new_instance_click(app_id, rt_click, dock_handle, wake_surface);

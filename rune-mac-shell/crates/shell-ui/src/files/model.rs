@@ -29,6 +29,18 @@ pub const NANOFILES_TAB_BAR_HEIGHT_DIP: f32 = 34.0;
 /// Per-depth outline indentation in DIPs for expanded directories in List view.
 pub const NANOFILES_OUTLINE_INDENT_DIP: f32 = 15.0;
 
+/// Default width in DIPs for a Miller Columns file-list column.
+pub const DEFAULT_MILLER_COLUMN_W_DIP: f32 = 380.0;
+
+/// Minimum draggable width in DIPs for a Miller Columns file-list column.
+pub const MIN_MILLER_COLUMN_W_DIP: f32 = 200.0;
+
+/// Maximum draggable width in DIPs for a Miller Columns file-list column.
+pub const MAX_MILLER_COLUMN_W_DIP: f32 = 760.0;
+
+/// Minimum width in DIPs preserved for the trailing inspector / preview column.
+pub const INSPECTOR_MIN_W_DIP: f32 = 230.0;
+
 /// Presentation mode of the file browser content area.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum FilesViewMode {
@@ -257,6 +269,7 @@ pub struct FilesColumnPreview {
     pub icon_kind: FilesEntryIconKind,
     pub thumbnail: Option<Pixels>,
     pub detail_note: Option<String>,
+    pub preview_kind: Option<QuickLookPreviewKind>,
 }
 
 /// Content variant displayed inside the Quick Look floating glass panel.

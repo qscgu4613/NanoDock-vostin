@@ -23,9 +23,29 @@ use super::super::dock_compositor::{
     reassert_visible_home_indicators_topmost,
 };
 
-const SCREENSHOT_PROBE_COOLDOWN_MS: u64 = 180;
+const SCREENSHOT_PROBE_COOLDOWN_MS: u64 = 1_000;
 
 static INTERNAL_SHOT_ACTIVE: AtomicBool = AtomicBool::new(false);
+static CAPTURE_PENDING: AtomicBool = AtomicBool::new(false);
+
+/// Cover the gap between hiding shell windows and attaching the capture overlay.
+pub(crate) struct PendingCapture(());
+
+impl PendingCapture {
+    pub(crate) fn begin() -> Option<Self> {
+        if INTERNAL_SHOT_ACTIVE.load(Ordering::Acquire) {
+            return None;
+        }
+        CAPTURE_PENDING.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok().map(|_| Self(()))
+    }
+}
+
+impl Drop for PendingCapture {
+    fn drop(&mut self) {
+        CAPTURE_PENDING.store(false, Ordering::Release);
+    }
+}
 
 /// Signals whether NanoShot's in-process capture/annotation overlay is currently active.
 #[allow(dead_code)]
@@ -37,7 +57,7 @@ pub(crate) fn set_internal_shot_active(active: bool) {
 /// Returns `true` while NanoShot's in-process capture/annotation overlay holds explicit shell yield.
 #[inline]
 pub(crate) fn is_internal_shot_active() -> bool {
-    INTERNAL_SHOT_ACTIVE.load(Ordering::Acquire)
+    CAPTURE_PENDING.load(Ordering::Acquire) || INTERNAL_SHOT_ACTIVE.load(Ordering::Acquire)
 }
 
 pub(super) struct ScreenshotYieldController {
@@ -100,7 +120,10 @@ impl ScreenshotYieldController {
         if self.active {
             let still_active =
                 self.active_hwnd != 0 && is_screenshot_overlay_hwnd_still_active(self.active_hwnd);
-            if !still_active || event_dirty {
+            if !still_active || event_dirty
+                || now_ms.saturating_sub(self.last_probe_ms) >= SCREENSHOT_PROBE_COOLDOWN_MS
+            {
+                self.last_probe_ms = now_ms;
                 let own_hwnds = runtime.own_hwnds_vec();
                 let next_state = query_active_screenshot_overlay(&own_hwnds);
                 if next_state.active {
@@ -211,6 +234,7 @@ impl ScreenshotYieldController {
         set_shell_overlay_screenshot_yielded(false);
         set_screenshot_overlay_active_hint(false);
         runtime.set_screenshot_yield_active(false);
+        runtime.mark_window_event_dirty();
 
         if let Ok(pop) = popovers.try_lock() {
             pop.sync_dismiss_guard_paused(runtime);
@@ -232,7 +256,7 @@ fn non_topmost_target_for_state(state: &ScreenshotOverlayState) -> Option<isize>
 }
 
 #[inline]
-fn is_hwnd_visible(hwnd: isize) -> bool {
+pub(super) fn is_hwnd_visible(hwnd: isize) -> bool {
     hwnd != 0 && unsafe { IsWindowVisible(HWND(hwnd as *mut _)).as_bool() }
 }
 

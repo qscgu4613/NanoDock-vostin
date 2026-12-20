@@ -214,7 +214,8 @@ pub fn classify_window_eligibility(input: &WindowFilterInput) -> WindowEligibili
     WindowEligibility::ManagedTopLevel
 }
 
-/// Queries live Win32 window state, classifies eligibility, and attaches `owned_popups` to owners.
+/// Queries live Win32 window state, classifies eligibility, and attaches `owned_popups` to owners,
+/// strictly preserving Win32 `EnumWindows` top-to-bottom Z-Order (frontmost first).
 pub(super) fn enumerate_stage_windows(
     own_hwnds: &HashSet<isize>,
     stage_cloaked: &HashSet<isize>,
@@ -229,13 +230,18 @@ pub(super) fn enumerate_stage_windows(
         let _ = EnumWindows(Some(collect_cb), LPARAM(&mut raw_list as *mut Vec<HWND> as isize));
     }
 
-    let mut roots: HashMap<isize, StageWindowRecord> = HashMap::new();
+    let mut ordered_roots: Vec<StageWindowRecord> = Vec::with_capacity(raw_list.len().min(64));
+    let mut root_indices: HashMap<isize, usize> = HashMap::with_capacity(raw_list.len().min(64));
     let mut pending_popups: Vec<(isize, isize)> = Vec::new();
 
     for hwnd in raw_list {
         match probe_single_window(hwnd, own_hwnds, stage_cloaked) {
             SingleProbe::Record(rec) => {
-                roots.insert(rec.hwnd, rec);
+                if let std::collections::hash_map::Entry::Vacant(e) = root_indices.entry(rec.hwnd) {
+                    let idx = ordered_roots.len();
+                    e.insert(idx);
+                    ordered_roots.push(rec);
+                }
             }
             SingleProbe::OwnedPopup { owner, popup } => {
                 pending_popups.push((owner, popup));
@@ -245,13 +251,27 @@ pub(super) fn enumerate_stage_windows(
     }
 
     for (owner, popup) in pending_popups {
-        if let Some(root) = roots.get_mut(&owner)
-            && !root.owned_popups.contains(&popup)
+        if let Some(&idx) = root_indices.get(&owner)
+            && !ordered_roots[idx].owned_popups.contains(&popup)
         {
-            root.owned_popups.push(popup);
+            ordered_roots[idx].owned_popups.push(popup);
         }
     }
-    roots.into_values().collect()
+    ordered_roots
+}
+
+/// Returns the current Win32 foreground window (or its `GA_ROOTOWNER` top-level owner if a modal
+/// dialog/popup is focused), used to keep the active window on stage during initial seeding.
+pub(super) fn query_foreground_root_owner_hwnd() -> Option<isize> {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOTOWNER, GetForegroundWindow};
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.0.is_null() {
+        return None;
+    }
+    let root = unsafe { GetAncestor(fg, GA_ROOTOWNER) };
+    let resolved = if !root.0.is_null() { root } else { fg };
+    let raw = resolved.0 as isize;
+    (raw != 0).then_some(raw)
 }
 
 pub(super) enum SingleProbe {
@@ -315,6 +335,13 @@ pub(super) fn probe_single_window(
     let is_fullscreen_transparent_mask = (ex_style & WS_EX_TRANSPARENT.0) != 0
         && (ex_style & WS_EX_LAYERED.0) != 0
         && (ex_style & WS_EX_APPWINDOW.0) == 0;
+    let mut owner_pid = 0u32;
+    unsafe {
+        let _ = GetWindowThreadProcessId(hwnd, Some(&mut owner_pid));
+    }
+    let is_own_process = owner_pid == std::process::id();
+    let is_own_shell_hwnd = own_hwnds.contains(&raw)
+        || (is_own_process && !shell_win32::is_own_app_window(raw));
     let filter_in = WindowFilterInput {
         hwnd: raw,
         is_valid_window: true,
@@ -326,7 +353,7 @@ pub(super) fn probe_single_window(
         ex_style,
         width_px: if is_iconic && stage_cloaked_this { 800 } else { r - l },
         height_px: if is_iconic && stage_cloaked_this { 600 } else { b - t },
-        is_own_shell_hwnd: own_hwnds.contains(&raw),
+        is_own_shell_hwnd,
         class_name: cls,
         process_name_lower: proc_lower.clone(),
         title: read_window_title_fast(hwnd),
@@ -346,10 +373,6 @@ pub(super) fn probe_single_window(
             let dpi_scale = (dpi as f32 / 96.0).max(1.0);
             let monitor_device = query_monitor_device_name(hwnd);
             let app_key = resolve_app_key_from_parts(hwnd, &proc_lower);
-            let mut owner_pid = 0u32;
-            unsafe {
-                let _ = GetWindowThreadProcessId(hwnd, Some(&mut owner_pid));
-            }
             SingleProbe::Record(StageWindowRecord {
                 hwnd: raw,
                 owner_pid,
@@ -433,6 +456,12 @@ pub(super) fn query_reliable_desktop_rect_px(
 }
 
 fn resolve_app_key_from_parts(hwnd: HWND, proc_lower: &str) -> String {
+    if let Some(spec) = shell_win32::own_app_window_spec(hwnd.0 as isize) {
+        let key = spec.app_id.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            return key;
+        }
+    }
     query_window_aumid_with_uwp_child(hwnd)
         .map(|s| s.to_ascii_lowercase())
         .filter(|s| !s.is_empty())
@@ -493,4 +522,41 @@ pub(crate) fn query_monitor_device_name(hwnd: HWND) -> String {
     let len = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
     let name = String::from_utf16_lossy(&mi.szDevice[..len]);
     if name.is_empty() { "\\\\.\\DISPLAY1".to_string() } else { name }
+}
+
+#[cfg(test)]
+mod own_app_key_tests {
+    use super::*;
+
+    #[test]
+    fn own_app_windows_resolve_distinct_stage_app_keys_instead_of_shell_app() {
+        let hwnd_files = 0x7700_1001_isize;
+        let hwnd_monitor = 0x7700_1002_isize;
+        let hwnd_appmgr = 0x7700_1003_isize;
+        shell_win32::register_own_app_window(
+            hwnd_files,
+            shell_win32::OwnAppWindowSpec::new(shell_win32::OWN_APP_ID_FILES, "NanoFiles"),
+        );
+        shell_win32::register_own_app_window(
+            hwnd_monitor,
+            shell_win32::OwnAppWindowSpec::new(shell_win32::OWN_APP_ID_MONITOR, "NanoMonitor"),
+        );
+        shell_win32::register_own_app_window(
+            hwnd_appmgr,
+            shell_win32::OwnAppWindowSpec::new(shell_win32::OWN_APP_ID_APPMGR, "NanoAppManager"),
+        );
+
+        let key_files = resolve_app_key_from_parts(HWND(hwnd_files as *mut _), "shell-app");
+        let key_monitor = resolve_app_key_from_parts(HWND(hwnd_monitor as *mut _), "shell-app");
+        let key_appmgr = resolve_app_key_from_parts(HWND(hwnd_appmgr as *mut _), "shell-app");
+
+        shell_win32::unregister_own_app_window(hwnd_files);
+        shell_win32::unregister_own_app_window(hwnd_monitor);
+        shell_win32::unregister_own_app_window(hwnd_appmgr);
+
+        assert_eq!(key_files, shell_win32::OWN_APP_ID_FILES);
+        assert_eq!(key_monitor, shell_win32::OWN_APP_ID_MONITOR);
+        assert_eq!(key_appmgr, shell_win32::OWN_APP_ID_APPMGR);
+        assert_ne!(key_files, key_monitor);
+    }
 }

@@ -240,3 +240,42 @@ pub(super) fn build_recent_launcher_items_cached_only(
     }
     (items, misses)
 }
+
+pub(super) fn collect_start_recents(
+    pins: &[String],
+    catalog: &[SpotlightEntry],
+    pinned_ids: &HashSet<String>,
+    runtime: &ShellRuntime,
+    session: &Mutex<HashMap<String, MipmapIconHandle>>,
+) -> (Vec<AppsRecentRecord>, Vec<AppsLauncherItem>, Vec<LauncherIconMiss>) {
+    let mut recents: Vec<AppsRecentRecord> = Vec::new();
+    let mut seen_recent: HashSet<String> = HashSet::new();
+    for pin_id in pins {
+        if let Some(entry) = catalog
+            .iter()
+            .find(|e| e.id.eq_ignore_ascii_case(pin_id))
+            && seen_recent.insert(entry.id.to_ascii_lowercase())
+        {
+            recents.push(AppsRecentRecord {
+                id: entry.id.clone(),
+                title: entry.title.clone(),
+                launch_path: entry.launch_path.clone(),
+                icon_path: entry.icon_path.clone(),
+                aumid: entry.aumid.clone(),
+            });
+        }
+    }
+    for rec in runtime.apps_recent_records() {
+        if seen_recent.insert(rec.id.to_ascii_lowercase()) {
+            recents.push(rec);
+        }
+    }
+    let (recent_ui_items, misses) = build_recent_launcher_items_cached_only(
+        &recents,
+        catalog,
+        pinned_ids,
+        runtime,
+        session,
+    );
+    (recents, recent_ui_items, misses)
+}

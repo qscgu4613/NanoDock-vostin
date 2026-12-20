@@ -26,5 +26,5 @@ pub(crate) use self::dock_reposition::{
 };
 pub(crate) use self::os_hub::start_os_services_hub;
 #[allow(unused_imports)]
-pub(crate) use self::screenshot_yield::{is_internal_shot_active, set_internal_shot_active};
+pub(crate) use self::screenshot_yield::{PendingCapture, is_internal_shot_active, set_internal_shot_active};
 pub(crate) use self::status_poller::spawn_status_and_media_poller;

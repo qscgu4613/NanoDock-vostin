@@ -138,6 +138,11 @@ fn build_left_actions(
         if sel_count > 1 {
             st.dispatch(FilesAction::OpenBatchRename(pane));
         } else if let Some(path) = &first_selected_path {
+            let is_dir = st
+                .active_tab()
+                .and_then(|t| t.entries.iter().find(|e| e.path == *path))
+                .is_some_and(|e| e.is_dir);
+            st.begin_inline_rename(path.clone(), is_dir);
             st.dispatch(FilesAction::StartInlineRename(pane, path.clone()));
         }
     }));

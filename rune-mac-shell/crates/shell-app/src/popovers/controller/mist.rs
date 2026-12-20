@@ -113,6 +113,10 @@ fn raise_bar_behind(popover: HWND) -> HWND {
 }
 
 impl CenterMist {
+    pub(super) fn tint_rgba(&self) -> [f32; 4] {
+        self.style.tint_rgba()
+    }
+
     fn new(bounds: RectPx, reach: (f32, f32), style: CenterMistStyle) -> Result<Self, String> {
         let hwnd = unsafe {
             CreateWindowExW(

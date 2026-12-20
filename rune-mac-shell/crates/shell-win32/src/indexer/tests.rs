@@ -565,3 +565,79 @@ fn launchpad_noise_filter_excludes_onboarding_and_manuals_while_keeping_real_app
     assert!(!is_launchpad_noise_app("Visual Studio Code", None, None));
     assert!(!is_launchpad_noise_app("WPS Office", None, None));
 }
+
+#[test]
+fn builtin_system_tools_merge_without_duplicates_and_cover_admin_utilities() {
+    use crate::window_tracker::SystemLocale;
+    let tools = builtin_system_tool_entries(SystemLocale::ZhCn);
+    assert!(tools.len() >= 10, "expected curated Windows system tools");
+    assert!(tools.iter().all(is_windows_utility_or_system_tool));
+
+    let mut catalog = vec![SpotlightEntry {
+        id: "app:custom-calc".to_owned(),
+        title: "计算器".to_owned(),
+        subtitle: "Store".to_owned(),
+        kind: SpotlightItemKind::Application,
+        category: AppCategory::Utilities,
+        launch_path: None,
+        hwnd: None,
+        command_id: None,
+        icon_path: None,
+        aumid: Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".to_owned()),
+    }];
+    merge_builtin_system_tools(&mut catalog, SystemLocale::ZhCn);
+    let calc_count = catalog.iter().filter(|e| e.title == "计算器").count();
+    assert_eq!(calc_count, 1, "existing UWP Calculator must not be duplicated");
+    assert!(catalog.iter().any(|e| e.title == "控制面板"));
+    assert!(catalog.iter().any(|e| e.title == "注册表编辑器"));
+}
+
+#[test]
+fn windows_settings_catalog_matches_chinese_english_and_pinyin_aliases() {
+    use crate::window_tracker::SystemLocale;
+    let bt = search_windows_settings("蓝牙", SystemLocale::ZhCn, 5);
+    assert!(
+        bt.iter().any(|e| e.command_id.as_deref() == Some("winsetting:ms-settings:bluetooth")),
+        "expected bluetooth setting hit: {bt:?}"
+    );
+    let proxy = search_windows_settings("daili", SystemLocale::ZhCn, 5);
+    assert!(
+        proxy.iter().any(|e| e.command_id.as_deref() == Some("winsetting:ms-settings:network-proxy")),
+        "expected pinyin proxy setting hit: {proxy:?}"
+    );
+    let env_vars = search_windows_settings("环境变量", SystemLocale::ZhCn, 5);
+    assert!(
+        env_vars
+            .iter()
+            .any(|e| e.command_id.as_deref() == Some("winsetting:SystemPropertiesAdvanced.exe")),
+        "expected env vars hit: {env_vars:?}"
+    );
+    let upd = search_windows_settings("windows update", SystemLocale::EnUs, 5);
+    assert!(
+        upd.iter().any(|e| e.command_id.as_deref() == Some("winsetting:ms-settings:windowsupdate")),
+        "expected windows update hit: {upd:?}"
+    );
+}
+
+#[test]
+fn direct_run_parser_and_calculator_unit_and_base_conversions() {
+    use crate::window_tracker::SystemLocale;
+    let cmd = parse_direct_run_target("services.msc", SystemLocale::ZhCn).expect("msc command");
+    assert_eq!(cmd.command_id.as_deref(), Some("winrun:services.msc"));
+
+    let uri =
+        parse_direct_run_target("ms-settings:display", SystemLocale::EnUs).expect("settings uri");
+    assert_eq!(uri.command_id.as_deref(), Some("winsetting:ms-settings:display"));
+
+    let sys_dir = parse_direct_run_target("%SystemRoot%", SystemLocale::ZhCn).expect("env dir");
+    assert_eq!(sys_dir.kind, SpotlightItemKind::Folder);
+
+    assert_eq!(evaluate_calculator("0xff").as_deref(), Some("255"));
+    assert_eq!(evaluate_calculator("0b101010").as_deref(), Some("42"));
+    assert_eq!(evaluate_calculator("255 to hex").as_deref(), Some("0xFF"));
+    assert_eq!(evaluate_calculator("16gb to mb").as_deref(), Some("16384 MB"));
+    assert_eq!(evaluate_calculator("100c to f").as_deref(), Some("212 °F"));
+    assert_eq!(evaluate_calculator("32 f to c").as_deref(), Some("0 °C"));
+    assert_eq!(evaluate_calculator("10 km to m").as_deref(), Some("10000 m"));
+    assert_eq!(evaluate_calculator("1 kg to g").as_deref(), Some("1000 g"));
+}

@@ -90,17 +90,26 @@ fn monitor_spec(
         if primary {
             app = app.windowless().release_gpu_when_closed();
         }
-        app = app.on_window(move |window| {
+        app = app
+            .on_focus(|_, focused, tx| {
+                if focused && let Some(key) = tx.window_key() {
+                    standalone::record_focus_window(key);
+                }
+            })
+            .on_window(move |window| {
             if let Some(hwnd) = extract_win32_hwnd(window) {
                 let previous = tracked.swap(hwnd, std::sync::atomic::Ordering::AcqRel);
                 if previous != 0 && previous != hwnd {
                     svc_open.closed(window.key(), previous);
                     shell_win32::unregister_own_app_window(previous);
+                    rt_open.notify_stage_manager_own_app_closed(previous);
                 }
                 standalone::prepare_window(hwnd);
                 shell_win32::register_own_app_window(hwnd,
                     shell_win32::OwnAppWindowSpec::new(shell_win32::OWN_APP_ID_MONITOR, "NanoMonitor"));
+                standalone::register_focus_window(window.key(), hwnd);
                 rt_open.request_tracker_refresh(false);
+                rt_open.notify_stage_manager_own_app_shown(hwnd);
                 svc_open.opened(window.key(), hwnd, handle.clone(), initial_tab);
                 let admin = *rt_open.monitor_authorization.lock().unwrap_or_else(|e| e.into_inner());
                 handle.update(move |state, _| {
@@ -110,8 +119,10 @@ fn monitor_spec(
         }).on_window_released(move |window| {
             let prev = released.swap(0, std::sync::atomic::Ordering::AcqRel);
             if prev != 0 {
+                standalone::unregister_focus_window(window.key(), prev);
                 shell_win32::unregister_own_app_window(prev);
                 rt_closed.request_tracker_refresh(false);
+                rt_closed.notify_stage_manager_own_app_closed(prev);
                 svc_closed.closed(window.key(), prev);
             }
         });

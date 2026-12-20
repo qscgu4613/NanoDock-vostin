@@ -22,6 +22,9 @@ mod controller {
 mod hydration {
     include!("apps_launcher/hydration.rs");
 }
+mod start_search {
+    include!("apps_launcher/start_search.rs");
+}
 mod window {
     include!("apps_launcher/window.rs");
 }

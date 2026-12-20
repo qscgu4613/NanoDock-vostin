@@ -53,7 +53,43 @@ pub(crate) fn add_apps_dialog_spec(runtime: &Arc<ShellRuntime>, visible: bool) -
     let mut app = rune::App::new(spec)
         .compositor(macos_optical::OpticalCompositor::new());
     if !runtime.is_headless {
-        app = app.windowless().release_gpu_when_closed();
+        app = app
+            .windowless()
+            .release_gpu_when_closed()
+            .on_window(|handle| {
+                let hwnd = handle
+                    .with_raw_handle(|raw| match raw.as_raw() {
+                        rune::raw_window_handle::RawWindowHandle::Win32(win32) => {
+                            Some(win32.hwnd.get())
+                        }
+                        _ => None,
+                    })
+                    .ok()
+                    .flatten();
+                if let Some(hwnd) = hwnd {
+                    use windows::Win32::Foundation::HWND;
+                    use windows::Win32::UI::WindowsAndMessaging::{
+                        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+                        SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+                    };
+                    unsafe {
+                        let _ = SetWindowPos(
+                            HWND(hwnd as *mut _),
+                            None,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE
+                                | SWP_NOSIZE
+                                | SWP_NOZORDER
+                                | SWP_NOACTIVATE
+                                | SWP_FRAMECHANGED
+                                | SWP_NOOWNERZORDER,
+                        );
+                    }
+                }
+            });
     }
     let _ = runtime.add_apps_dialog.set(app.handle());
     rune::WindowSpec::from_app("add_apps_dialog", app)

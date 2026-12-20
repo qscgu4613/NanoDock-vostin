@@ -62,7 +62,7 @@ pub use events::{
 pub(crate) use events::current_process_id_cached;
 
 pub use fullscreen::{
-    FullscreenMonitorWindow, ImmersiveHideInput, MonitorWindowMode, MonitorWindowProbe, MonitorWindowSnapshot,
+    FullscreenMonitorWindow, ImmersiveHideInput, MonitorWindowMode, MonitorWindowProbe, MonitorWindowSnapshot, FullscreenWatch,
     ScreenshotOverlayProbe, ScreenshotOverlayState, classify_monitor_window_modes,
     detect_active_screenshot_overlay, evaluate_fullscreen_monitor_ids, evaluate_immersive_hide,
     fullscreen_monitor_ids, fullscreen_monitor_ids_ignoring, is_bottom_aero_snap_rect,
@@ -94,8 +94,8 @@ pub use geometry::{
 };
 
 pub use own_apps::{
-    OWN_APP_ID_FILES, OWN_APP_ID_MONITOR, OWN_APP_ID_SEARCH, OWN_APP_ID_SETTINGS,
-    OWN_APP_ID_WIDGETS, OwnAppWindowSpec,
+    OWN_APP_ID_APPMGR, OWN_APP_ID_ARCHIVE, OWN_APP_ID_FILES, OWN_APP_ID_MONITOR,
+    OWN_APP_ID_SEARCH, OWN_APP_ID_SETTINGS, OWN_APP_ID_WIDGETS, OwnAppWindowSpec,
     is_own_app_window, is_own_managed_app_id, own_app_hwnds_for_id, own_app_window_spec,
     register_own_app_window, unregister_own_app_window,
 };

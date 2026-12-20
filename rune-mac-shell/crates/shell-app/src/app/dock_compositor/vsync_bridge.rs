@@ -182,7 +182,7 @@ pub(crate) fn shell_dock_poll(s: &mut DockState, now: f64, tx: &mut Tx) -> bool 
         with_cached_slot(
             &TLS_MULTI_MONITOR_RECONCILE,
             &MULTI_MONITOR_RECONCILE_SLOT,
-            |reconcile| reconcile(),
+            |reconcile| reconcile(s, false),
         );
     }
 
@@ -265,6 +265,13 @@ pub(crate) fn shell_dock_poll(s: &mut DockState, now: f64, tx: &mut Tx) -> bool 
 /// right-click: a press only counts when it starts and ends on the same element, and icons move
 /// under the cursor while the fisheye animates.
 pub(crate) fn shell_dock_view(s: &DockState, cx: &mut Cx<DockState>) -> El {
+    // Structural view changes carry new apps, badges, icons and preferences.
+    // Live hover animation frames never traverse other displays.
+    with_cached_slot(
+        &TLS_MULTI_MONITOR_RECONCILE,
+        &MULTI_MONITOR_RECONCILE_SLOT,
+        |reconcile| reconcile(s, true),
+    );
     dock_view(s, cx).on_secondary_press(|state: &mut DockState, pt: PointerPress, _| {
         dispatch_dock_secondary_click(state, pt.x, pt.y);
     })

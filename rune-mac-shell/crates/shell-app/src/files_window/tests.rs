@@ -256,8 +256,29 @@ fn ole_drop_effect_and_snap_scenes_are_deterministic() {
         FilesDropEffect::Copy
     );
 
-    assert_eq!(FILES_SCENES.len(), 18);
+    assert_eq!(FILES_SCENES.len(), 22);
     let mut st = NanoFilesState::default();
+    apply_initial_scene(&mut st, "files-columns-light");
+    assert!(
+        !st.dark
+            && !st.reduce_transparency
+            && st.view_mode == shell_ui::files::FilesViewMode::Columns
+    );
+    assert!(matches!(
+        st.inline_preview.as_ref().map(|(_, k)| k),
+        Some(QuickLookPreviewKind::Image(Some(_), 1920, 1200))
+    ));
+    apply_initial_scene(&mut st, "files-columns-rt");
+    assert!(
+        st.dark
+            && st.reduce_transparency
+            && st.view_mode == shell_ui::files::FilesViewMode::Columns
+    );
+    apply_initial_scene(&mut st, "files-columns-text-dark");
+    assert!(matches!(
+        st.inline_preview.as_ref().map(|(_, k)| k),
+        Some(QuickLookPreviewKind::Text { .. })
+    ));
     apply_initial_scene(&mut st, "files-context-archive-enabled");
     assert!(st.archive_enabled && st.context_menu.open);
     apply_initial_scene(&mut st, "files-context-archive-disabled");

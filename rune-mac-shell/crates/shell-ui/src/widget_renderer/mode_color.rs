@@ -180,7 +180,15 @@ pub fn resolve_widget_palette_for_style(
                 rim_top,
                 rim_bottom,
                 effective_bg_rgb: bg_rgb,
-                dark_text_polarity: if mode == WidgetRenderMode::FullColor {
+                dark_text_polarity: if !reduce_transparency {
+                    if matches!(bg, WidgetBackground::LocalPhoto { .. })
+                        && mode == WidgetRenderMode::FullColor
+                    {
+                        true
+                    } else {
+                        dark
+                    }
+                } else if mode == WidgetRenderMode::FullColor {
                     custom_dark_bg
                 } else {
                     dark

@@ -548,6 +548,63 @@ fn win_e_owns_e_until_keyup_even_if_win_is_released_first() {
 }
 
 #[test]
+fn win_e_self_heals_missed_e_up_on_next_fresh_win_press_without_swallowing() {
+    use win_e_state::{WinEKeyAction::*, evaluate_win_e_key_event as event};
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_LWIN;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP};
+
+    let _serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    win_e_state::reset_win_e_key_tracking();
+    let win = u32::from(VK_LWIN.0);
+    let e = u32::from(b'E');
+
+    // First Win+E triggers, then E UP is dropped (e.g. during NanoFiles close/focus handoff).
+    assert_eq!(event(WM_KEYDOWN, win, false, false, 100), PassThrough);
+    assert_eq!(event(WM_KEYDOWN, e, true, false, 120), TriggerAndSuppress);
+    assert_eq!(event(WM_KEYUP, win, false, false, 150), PassThrough);
+
+    // Next fresh Win+E only 200ms later MUST self-heal and trigger immediately (never swallow!).
+    assert_eq!(event(WM_KEYDOWN, win, false, false, 350), PassThrough);
+    assert_eq!(event(WM_KEYDOWN, e, true, false, 370), TriggerAndSuppress);
+    // Genuine auto-repeat of E during the same press stays suppressed.
+    assert_eq!(event(WM_KEYDOWN, e, true, false, 410), Suppress);
+    assert_eq!(event(WM_KEYUP, e, true, false, 430), Suppress);
+    assert_eq!(event(WM_KEYUP, win, false, false, 450), PassThrough);
+    win_e_state::reset_win_e_key_tracking();
+}
+
+#[test]
+fn physical_other_mods_tracker_clears_immediately_on_keyup_and_reconciles_stale_bits() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LCONTROL, VK_LMENU, VK_LSHIFT};
+    use windows::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP};
+
+    let _serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    win_e_state::reset_physical_other_mods();
+
+    // Closing NanoFiles with Ctrl+W or Alt+F4 clears physical modifier synchronously on KEYUP
+    // (0ms GetAsyncKeyState lag before an immediate Win+E press).
+    win_e_state::update_physical_other_mod_state(WM_KEYDOWN, u32::from(VK_LCONTROL.0), 1000);
+    assert_ne!(win_e_state::reconcile_stale_physical_other_mods(1020, |_| false), 0);
+    win_e_state::update_physical_other_mod_state(WM_KEYUP, u32::from(VK_LCONTROL.0), 1030);
+    assert_eq!(win_e_state::reconcile_stale_physical_other_mods(1031, |_| true), 0);
+
+    win_e_state::update_physical_other_mod_state(WM_SYSKEYDOWN, u32::from(VK_LMENU.0), 2000);
+    assert_ne!(win_e_state::reconcile_stale_physical_other_mods(2010, |_| false), 0);
+    win_e_state::update_physical_other_mod_state(WM_SYSKEYUP, u32::from(VK_LMENU.0), 2020);
+    assert_eq!(win_e_state::reconcile_stale_physical_other_mods(2021, |_| true), 0);
+
+    // Lost physical Shift KEYUP across UAC/lock screen reconciles cleanly after stale ceiling.
+    win_e_state::update_physical_other_mod_state(WM_KEYDOWN, u32::from(VK_LSHIFT.0), 3000);
+    assert_ne!(win_e_state::reconcile_stale_physical_other_mods(3500, |_| false), 0);
+    assert_eq!(win_e_state::reconcile_stale_physical_other_mods(5000, |_| false), 0);
+    win_e_state::reset_physical_other_mods();
+}
+
+#[test]
 fn win_e_hotkey_hook_install_drop_and_emergency_uninstall_are_clean_and_reversible() {
     let _serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
         .lock()
@@ -582,4 +639,35 @@ fn win_e_hotkey_hook_install_drop_and_emergency_uninstall_are_clean_and_reversib
     emergency_uninstall_win_e_hook();
     drop(hook);
     assert_eq!(WIN_E_HOOK_HANDLE.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn win_start_menu_hook_shares_pump_and_drops_cleanly() {
+    let _serial = crate::raii::PROCESS_GUI_SINGLETON_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    assert!(!WinStartMenuHook::installed());
+
+    let start_hook = WinStartMenuHook::install(Arc::new(|| {}))
+        .expect("WinStartMenuHook::install should succeed");
+    assert!(WinStartMenuHook::installed());
+    let shared_hook = SHARED_KBD_HOOK_HANDLE.load(Ordering::Acquire);
+    let shared_tid = SHARED_KBD_PUMP_TID.load(Ordering::Acquire);
+    assert_ne!(shared_hook, 0);
+    assert_ne!(shared_tid, 0);
+
+    let win_e_hook =
+        WinEHotkeyHook::install(Arc::new(|| {})).expect("WinEHotkeyHook::install should succeed");
+    assert_eq!(SHARED_KBD_HOOK_HANDLE.load(Ordering::Acquire), shared_hook);
+    assert_eq!(SHARED_KBD_PUMP_TID.load(Ordering::Acquire), shared_tid);
+
+    drop(start_hook);
+    assert!(!WinStartMenuHook::installed());
+    assert!(WinEHotkeyHook::installed());
+    assert_eq!(SHARED_KBD_HOOK_HANDLE.load(Ordering::Acquire), shared_hook);
+
+    drop(win_e_hook);
+    assert!(!WinEHotkeyHook::installed());
+    assert_eq!(SHARED_KBD_HOOK_HANDLE.load(Ordering::Acquire), 0);
+    assert_eq!(SHARED_KBD_PUMP_TID.load(Ordering::Acquire), 0);
 }

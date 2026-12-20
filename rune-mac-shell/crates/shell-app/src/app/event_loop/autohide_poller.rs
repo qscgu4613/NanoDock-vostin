@@ -21,7 +21,7 @@ use crate::popovers::{PopoverController, VolumeHudController};
 use crate::state::ShellRuntime;
 use crate::watchdog::{UiStage, enter_ui_stage, monotonic_now_ms};
 
-use super::super::dock_compositor::{DockCompositorState, is_escape_key_down};
+use super::super::dock_compositor::{DockCompositorState, SecondaryDocks, is_escape_key_down};
 use super::super::home_indicator_host::HomeIndicatorHost;
 use super::super::menubar_compositor::{MenuBarCompositorState, SecondaryMenuBarHost};
 use super::display_layout::{apply_live_display_layout, display_layout_needs_refresh};
@@ -49,6 +49,7 @@ struct PollerServices {
     popovers: Arc<Mutex<PopoverController>>,
     spotlight: Arc<Mutex<crate::spotlight::SpotlightController>>,
     apps_launcher: Arc<Mutex<AppsLauncherController>>,
+    secondary_docks: Arc<Mutex<SecondaryDocks>>,
     secondary_menubar_host: Arc<Mutex<SecondaryMenuBarHost>>,
     home_indicator_host: Arc<Mutex<HomeIndicatorHost>>,
     volume_hud: Arc<Mutex<VolumeHudController>>,
@@ -99,6 +100,7 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
     popovers: Arc<Mutex<PopoverController>>,
     spotlight: Arc<Mutex<crate::spotlight::SpotlightController>>,
     apps_launcher: Arc<Mutex<AppsLauncherController>>,
+    secondary_docks: Arc<Mutex<SecondaryDocks>>,
     secondary_menubar_host: Arc<Mutex<SecondaryMenuBarHost>>,
     home_indicator_host: Arc<Mutex<HomeIndicatorHost>>,
     volume_hud: Arc<Mutex<VolumeHudController>>,
@@ -119,6 +121,7 @@ pub(crate) fn spawn_autohide_and_fullscreen_poller(
                 popovers,
                 spotlight,
                 apps_launcher,
+                secondary_docks,
                 secondary_menubar_host,
                 home_indicator_host,
                 volume_hud,
@@ -134,7 +137,6 @@ struct PollerTickFlags {
     dirty: bool,
     cursor_moved: bool,
     modes_refreshed: bool,
-    immersive_hidden: bool,
     pending_mm_reconcile: bool,
 }
 
@@ -203,7 +205,7 @@ fn run_autohide_poller_loop(svc: PollerServices) {
             &state.ecology.cached_fs_monitors,
         );
         if screenshot_yield_active {
-            tick_hot_corners(&svc, &mut state, &frame, now_ms, true, true);
+            tick_hot_corners(&svc, &mut state, &frame, now_ms, true);
             sync_desktop_widgets_click_through(
                 &mut state.hitting_widget_monitors,
                 &svc.runtime,
@@ -217,15 +219,8 @@ fn run_autohide_poller_loop(svc: PollerServices) {
                 .wait_autohide_poller_tick(Duration::from_millis(CURSOR_ACTIVE_TICK_MS));
             continue;
         }
-        let immersive_hidden = state.ecology.update_topmost_and_immersive(
-            &svc.runtime,
-            now_ms,
-            dirty,
-            discrete_due,
-            cursor_moved,
-            frame.window_movesize_active,
-        );
-        tick_hot_corners(&svc, &mut state, &frame, now_ms, false, immersive_hidden);
+        state.ecology.update_topmost(&svc.runtime, now_ms, dirty, frame.window_movesize_active);
+        tick_hot_corners(&svc, &mut state, &frame, now_ms, false);
         state.ecology.update_dock_dodge(
             &svc.runtime,
             &frame.motion_cfg,
@@ -241,7 +236,6 @@ fn run_autohide_poller_loop(svc: PollerServices) {
                 dirty,
                 cursor_moved,
                 modes_refreshed,
-                immersive_hidden,
                 pending_mm_reconcile,
             },
         );
@@ -261,7 +255,6 @@ fn tick_hot_corners(
     frame: &CursorMotionFrame,
     now_ms: u64,
     screenshot: bool,
-    immersive_hidden: bool,
 ) {
     use shell_win32::dock_store::HotCornerAction;
     use shell_ui::MenuBarPopoverTrigger;
@@ -282,9 +275,8 @@ fn tick_hot_corners(
         return;
     };
     let suppressed = screenshot
-        || immersive_hidden
         || frame.window_movesize_active
-        || state.ecology.cached_fs_monitors.contains(&display.hmonitor);
+        || state.ecology.game_monitor == Some(display.hmonitor);
     let Some(action) = state.corners.sample_with_click(
         now_ms,
         &display,
@@ -343,7 +335,6 @@ fn tick_dock_and_overlay_surfaces(
         dirty,
         cursor_moved,
         modes_refreshed,
-        immersive_hidden,
         pending_mm_reconcile,
     } = flags;
 
@@ -353,7 +344,7 @@ fn tick_dock_and_overlay_surfaces(
             now_ms,
             mb_fs_exit_delay_ms: frame.mb_fs_exit_delay_ms,
             wake_dwell_ms: frame.wake_dwell_ms,
-            immersive_hidden,
+            game_monitor: state.ecology.game_monitor,
             cursor_opt: frame.cursor_opt,
             mouse_button_down: frame.mouse_button_down,
             mouse_pressed: state.press_seen.swap(false, Ordering::AcqRel) || frame.mouse_button_down,
@@ -365,6 +356,12 @@ fn tick_dock_and_overlay_surfaces(
     );
 
     let topology = svc.runtime.current_monitor_topology();
+    if svc.runtime.dock_all_displays.load(Ordering::Acquire)
+        && let Ok(mut docks) = svc.secondary_docks.try_lock()
+    {
+        docks.tick(&svc.runtime, now_ms, frame.cursor_opt, state.ecology.game_monitor,
+            frame.mouse_button_down || frame.window_movesize_active, frame.motion_cfg.tunables.dock_maximized_policy);
+    }
     tick_dock_migration_and_wake(DockMigrationTickCtx {
         now_ms,
         cursor_opt: frame.cursor_opt,
@@ -373,7 +370,6 @@ fn tick_dock_and_overlay_surfaces(
         mouse_button_down: frame.mouse_button_down,
         window_movesize_active: frame.window_movesize_active,
         user_auto_hide: frame.user_auto_hide,
-        immersive_hidden,
         reduce_motion: frame.reduce_motion,
         motion_cfg: &frame.motion_cfg,
         topology: &topology,
@@ -403,9 +399,8 @@ fn tick_dock_and_overlay_surfaces(
             dock_horiz_speed_dip_per_sec: frame.dock_horiz_speed_dip_per_sec,
             dock_vert_speed_dip_per_sec: frame.dock_vert_speed_dip_per_sec,
             user_auto_hide: frame.user_auto_hide,
-            immersive_hidden,
+            protected_game: state.ecology.game_monitor == Some(svc.runtime.active_dock_monitor()),
             cached_dock_fs: state.ecology.cached_dock_fs,
-            cached_dock_mode: state.ecology.cached_dock_mode,
             cached_should_dodge: state.ecology.cached_should_dodge,
             is_migrating,
             motion_cfg: &frame.motion_cfg,
@@ -427,7 +422,7 @@ fn tick_dock_and_overlay_surfaces(
     let sec_active = tick_secondary_menubars_fullscreen(SecondaryMenubarsFsCtx {
         now_ms,
         modes_refreshed,
-        immersive_hidden,
+        game_monitor: state.ecology.game_monitor,
         cached_primary_mode: state.ecology.cached_primary_mode,
         cached_monitor_modes: &state.ecology.cached_monitor_modes,
         mb_fs_exit_delay_ms: frame.mb_fs_exit_delay_ms,
@@ -440,10 +435,11 @@ fn tick_dock_and_overlay_surfaces(
 
     let hi_fast_tick = HomeIndicatorHost::sync_visibility_and_rechecks_unlocked(
         &svc.home_indicator_host,
+        &svc.secondary_docks,
         &svc.runtime,
         frame.mono_now_ms,
         frame.cursor_opt,
-        immersive_hidden,
+        state.ecology.game_monitor,
         &state.ecology.cached_fs_monitors,
     );
 
@@ -474,6 +470,7 @@ fn tick_dock_and_overlay_surfaces(
         || dock_res.dock_hold_visible
         || fan_hover_active
         || pending_mm_reconcile
+        || state.dock_state.pointer_monitor.is_some()
         || state.corners.is_armed();
     if active {
         state.last_activity_ms = now_ms;

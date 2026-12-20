@@ -611,6 +611,7 @@ impl DesktopWidgetsController {
                     st.blur_percent = surface_style.blur_percent;
                     st.glass_tinted = surface_style.glass_tinted;
                     st.frosted = surface_style.is_frosted();
+                    st.allow_screenshots = allow_screenshots;
                     st.dark = dark;
                     st.reduce_transparency = rt_trans;
                     st.desktop_focused = focused;
@@ -668,6 +669,7 @@ impl DesktopWidgetsController {
                     st.blur_percent = surface_style.blur_percent;
                     st.glass_tinted = surface_style.glass_tinted;
                     st.frosted = surface_style.is_frosted();
+                    st.allow_screenshots = allow_screenshots;
                     st.dark = dark;
                     st.reduce_transparency = rt_trans;
                     st.desktop_focused = focused;

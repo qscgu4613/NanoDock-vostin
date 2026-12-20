@@ -22,6 +22,7 @@ mod settings_data;
 #[path = "../settings_window/dock.rs"]
 mod dock_preferences;
 mod tray;
+pub(crate) mod window_focus;
 
 #[allow(unused_imports)]
 pub use shell_win32::{

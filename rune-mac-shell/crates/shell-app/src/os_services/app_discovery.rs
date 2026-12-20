@@ -663,14 +663,24 @@ impl CatalogDedupIndex {
     }
 
     fn find_shortcut_match(&self, cand: &CatalogCandidate, keys: &ShortcutKeys) -> Option<usize> {
-        // Tier 1: AUMID match (skip if conflicting distinct arguments like PWA `--app-id`).
+        // Tier 1: AUMID match (skip if conflicting distinct arguments like PWA `--app-id`, or
+        // distinct concrete target executables that should never collapse into one app).
         let mut matched_idx = keys.aumid_key.as_ref().and_then(|k| {
             let &idx = self.aumid_index.get(k)?;
             if args_conflict(self.entries[idx].arguments.as_deref(), cand.arguments.as_deref()) {
-                None
-            } else {
-                Some(idx)
+                return None;
             }
+            if let (Some(existing_exe), Some(cand_exe)) = (
+                self.entries[idx]
+                    .target_exe
+                    .as_deref()
+                    .and_then(normalize_path_key),
+                cand.target_exe.as_deref().and_then(normalize_path_key),
+            ) && existing_exe != cand_exe
+            {
+                return None;
+            }
+            Some(idx)
         });
 
         // Tier 2: (normalized exe/launch path, normalized args) match.

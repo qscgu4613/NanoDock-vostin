@@ -47,6 +47,7 @@ pub struct AppsLauncherController {
     pub(crate) capture:
         Option<crate::os_services::live_window_capture::dock::worker::BackdropCapture>,
     pub(super) surface_style: GlobalSurfaceStyle,
+    pub(super) fullscreen_blur_percent: u32,
     pub(super) allow_screenshots: bool,
     pub(super) focus_subclass: Option<FocusDismissSubclass>,
     pub(super) dismiss_guard: Option<OutsideClickDismissGuard>,
@@ -65,6 +66,7 @@ pub struct AppsLauncherController {
     pub(super) classic_config: Option<classic::Config>,
     pub(super) catalog: Vec<SpotlightEntry>,
     pub(super) last_ranked_entries: Vec<SpotlightEntry>,
+    pub(super) start_search_targets: HashMap<String, super::start_search::StartSearchTarget>,
     pub(super) self_weak: Option<Weak<Mutex<Self>>>,
     pub(super) last_query: String,
     pub(super) last_category: AppsLauncherCategory,
@@ -83,6 +85,7 @@ impl AppsLauncherController {
             backdrop: None,
             capture: None,
             surface_style: GlobalSurfaceStyle::default(),
+            fullscreen_blur_percent: 100,
             allow_screenshots: true,
             focus_subclass: None,
             dismiss_guard: None,
@@ -101,6 +104,7 @@ impl AppsLauncherController {
             classic_config: None,
             catalog: Vec::new(),
             last_ranked_entries: Vec::new(),
+            start_search_targets: HashMap::new(),
             self_weak: None,
             last_query: String::new(),
             last_category: AppsLauncherCategory::All,
@@ -242,9 +246,10 @@ impl AppsLauncherController {
         let style = GlobalSurfaceStyle::from_flags(
             p.frosted,
             settings.glass_style == GlassStyle::Tinted,
-            p.blur,
+            p.effective_dock_blur(),
         );
         self.surface_style = style;
+        self.fullscreen_blur_percent = p.blur;
         self.allow_screenshots = settings.dock_allow_screenshots;
         (p, style)
     }
@@ -317,15 +322,9 @@ impl AppsLauncherController {
         let (recents, recent_ui_items, mut misses) = if self.fullscreen {
             (Vec::new(), Vec::new(), Vec::new())
         } else {
-            let recents = runtime.apps_recent_records();
-            let (recent_ui_items, misses) = build_recent_launcher_items_cached_only(
-                &recents,
-                &catalog,
-                &pinned_ids,
-                runtime,
-                &self.session_icons,
-            );
-            (recents, recent_ui_items, misses)
+            super::catalog::collect_start_recents(
+                &preferences.start_menu_pinned_ids, &catalog, &pinned_ids, runtime, &self.session_icons,
+            )
         };
         let recent_miss_ids: HashSet<String> = misses.iter().map(|m| m.app_id.clone()).collect();
         let (all_ui_items, grid_misses) = build_apps_launcher_items_cached_only(
@@ -411,6 +410,7 @@ impl AppsLauncherController {
             }
             state.sort_mode = sort_mode;
             state.scroll_mode = scroll_mode;
+            state.view_mode = shell_ui::StartMenuViewMode::from_pref(preferences.start_menu_view_mode);
             state.classic = classic_state;
             if let Some((tiles, edit)) = floating_layout {
                 state.set_floating_layout(tiles, Some(edit));
@@ -896,6 +896,7 @@ impl AppsLauncherController {
         self.catalog.shrink_to_fit();
         self.last_ranked_entries.clear();
         self.last_ranked_entries.shrink_to_fit();
+        super::start_search::clear_start_search_targets(&mut self.start_search_targets);
         retain_warm_session_icons(
             &self.session_icons,
             &self.warm_priority_ids,

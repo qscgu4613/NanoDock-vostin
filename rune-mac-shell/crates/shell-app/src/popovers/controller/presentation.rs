@@ -79,6 +79,7 @@ fn push_popover_state_content(
     active_alt: bool,
     over_dark: bool,
     backdrop_luma: f32,
+    force_frosted: bool,
 ) {
     let active_locale = runtime.locale();
     let active_rm = runtime.effective_reduce_motion();
@@ -105,6 +106,7 @@ fn push_popover_state_content(
         }
         state.backdrop_luma = backdrop_luma;
         state.frosted = frosted;
+        state.force_frosted = force_frosted;
         state.glass_tinted = glass_tinted;
         state.blur_percent = blur_percent;
         state.set_motion_config(active_cfg);
@@ -562,6 +564,7 @@ impl PopoverController {
             active_alt,
             over_dark,
             self.backdrop_luma,
+            source.is_dock_context_menu(),
         );
         sync_menubar_active_trigger(runtime, monitor_ctx, menubar_trigger);
 
@@ -880,12 +883,12 @@ impl PopoverController {
                 mist_active = true;
             }
         }
-        // The modules draw clear glass over the blurred desktop, so no sharp copy of it is needed.
-        if mist_active {
-            if let Some(capture) = &mut self.capture {
-                capture.stop();
-            }
-            return true;
+        // With a tint the lens keeps the flat part clear for the mist and refracts at the edge.
+        if mist_active
+            && let Some(slot) = &self.lens_backdrop_tint
+            && let Some(mist) = &self.mist
+        {
+            slot.set(mist.tint_rgba());
         }
         if liquid && let Some(capture) = &mut self.capture {
             // Include the transparent shadow margin so the WGC crop and Rune viewport
@@ -901,7 +904,8 @@ impl PopoverController {
                 self.allow_screenshots,
             );
         }
-        if let Some(backdrop) = &mut self.backdrop
+        if !mist_active
+            && let Some(backdrop) = &mut self.backdrop
             && let Err(error) = backdrop.sync_panel_regions(&regions, offset, scale, reduce_transparency)
         {
             let _ = backdrop.hide();
@@ -925,7 +929,8 @@ impl PopoverController {
             let p = &store.settings().preferences;
             (p.frosted, p.blur)
         };
-        // Top-bar menus and tooltips lie on a soft blur instead of a refracting lens.
+        // Top-bar menus and tooltips lie on a stronger blur; only tooltips go without the lens.
+        let is_tooltip = matches!(self.active_content, Some(PopoverContent::Tooltip(_)));
         let blurred = self.active_content.as_ref().is_some_and(|content| {
             shell_ui::popover::is_large_menu(content) || matches!(content, PopoverContent::Tooltip(_))
         });
@@ -943,8 +948,16 @@ impl PopoverController {
         self.mist = None;
         self.pending_mist_reveal = false;
         runtime.set_center_mist_hwnd(0);
-        let want_liquid =
-            !reduce_transparency && !frosted && !blurred && self.hwnd != 0 && !self.is_window_fan_open();
+        let force_frosted = self
+            .active_source
+            .as_ref()
+            .is_some_and(ActivePopoverSource::is_dock_context_menu);
+        let effective_frosted = frosted || force_frosted;
+        let want_liquid = !reduce_transparency
+            && !effective_frosted
+            && !is_tooltip
+            && self.hwnd != 0
+            && !self.is_window_fan_open();
         if want_liquid && let Some(capture) = &mut self.capture {
             capture.sync_with_lens(
                 self.hwnd,

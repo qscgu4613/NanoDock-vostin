@@ -58,6 +58,19 @@ pub(super) struct OverlayAppsBundle {
 
 type PopoverSceneEntry = (&'static str, fn(&mut PopoverState));
 
+fn dock_menu_scene(state: &mut PopoverState, dark: bool, rt: bool) {
+    state.dark = dark;
+    state.frosted = false;
+    state.force_frosted = true;
+    state.set_reduce_transparency(rt);
+    state.set_shadow_margin_dip(0.0);
+    let items = shell_ui::build_dock_settings_menu(UiLocale::ZhCn, false, true, true, true, 48, 148);
+    state.open(PopoverContent::Menu {
+        title: None,
+        items,
+    });
+}
+
 fn stack_scene(state: &mut PopoverState, presentation: FolderPresentation, dark: bool, rt: bool) {
     state.dark = dark;
     state.set_reduce_transparency(rt);
@@ -77,6 +90,9 @@ fn stack_scene(state: &mut PopoverState, presentation: FolderPresentation, dark:
 }
 
 const POPOVER_SCENES: &[PopoverSceneEntry] = &[
+    ("dock-menu-dark", |s| dock_menu_scene(s, true, false)),
+    ("dock-menu-light", |s| dock_menu_scene(s, false, false)),
+    ("dock-menu-rt", |s| dock_menu_scene(s, true, true)),
     ("stack-list-dark", |s| stack_scene(s, FolderPresentation::List, true, false)),
     ("stack-list-light", |s| stack_scene(s, FolderPresentation::List, false, false)),
     ("stack-list-rt", |s| stack_scene(s, FolderPresentation::List, true, true)),

@@ -37,6 +37,25 @@ impl ShellRuntime {
         }
     }
 
+    /// Notifies Stage Manager that an in-process NanoDock application window (NanoFiles,
+    /// NanoMonitor, NanoSettings, NanoSearch, NanoAppManager, NanoArchive, Widgets) has appeared.
+    pub fn notify_stage_manager_own_app_shown(&self, hwnd: isize) {
+        if hwnd != 0
+            && let Some(sm) = self.stage_manager_handle()
+        {
+            sm.notify_own_app_window_shown(hwnd);
+        }
+    }
+
+    /// Notifies Stage Manager that an in-process NanoDock application window has closed.
+    pub fn notify_stage_manager_own_app_closed(&self, hwnd: isize) {
+        if hwnd != 0
+            && let Some(sm) = self.stage_manager_handle()
+        {
+            sm.notify_own_app_window_closed(hwnd);
+        }
+    }
+
     /// Pushes all topmost shell overlay HWND anchors (primary & secondary MenuBars, Dock, Popover,
     /// VolumeHud, Spotlight, ToastBanner, AppsLauncher, HomeIndicators) and all `desktop_widgets`
     /// HWNDs to Stage Manager.

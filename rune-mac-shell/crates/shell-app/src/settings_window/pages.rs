@@ -106,6 +106,13 @@ impl ShellRuntime {
                     vec![System.text(locale), "Segoe UI", "Microsoft YaHei"],
                 ),
             ),
+            (
+                NanoWindowOpenBehavior,
+                choice(
+                    prefs.nano_window_open_behavior.to_choice_index(),
+                    &[NanoWindowOpenNew, NanoWindowOpenPreferExisting],
+                ),
+            ),
         ]);
         let count = self.current_monitor_topology().len().max(1) as u32;
         pages[9] = vec![
@@ -123,9 +130,11 @@ impl ShellRuntime {
             (Protect, Switch(prefs.protect_exit)),
             (HideTaskbar, Switch(prefs.hide_taskbar)),
             (Monitor, Section),
-            (Follow, Switch(cfg.separate_spaces)),
         ];
-        if !cfg.separate_spaces {
+        if !prefs.dock_all_displays {
+            pages[9].push((Follow, Switch(cfg.separate_spaces)));
+        }
+        if !prefs.dock_all_displays && !cfg.separate_spaces {
             pages[9].push((Monitor, Step((prefs.monitor + 1).min(count), 1, count, 1)));
         }
         let widgets = self.widget_summary_snapshot();
@@ -192,6 +201,7 @@ impl ShellRuntime {
                 choice(visibility, &[AlwaysHide, Avoid, AlwaysShow]),
             ),
             (Position, choice(position, &[Left, Bottom, Right])),
+            (DockDisplays, choice(prefs.dock_all_displays as usize, &[DockFollowPointer, DockAllDisplays])),
             (WindowBehavior, Section),
             (
                 IgnoreBackgroundProcesses,
@@ -323,8 +333,12 @@ impl ShellRuntime {
             (
                 Source,
                 choice(
-                    prefs.source as usize,
-                    &[SameDock, Executables, LauncherStartStore, DesktopStart],
+                    match prefs.source {
+                        2 => 1,
+                        3 => 2,
+                        _ => 0,
+                    },
+                    &[Executables, LauncherStartStore, DesktopStart],
                 ),
             ),
             (Folders, Switch(prefs.folders)),

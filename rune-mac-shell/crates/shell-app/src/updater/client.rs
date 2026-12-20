@@ -5,11 +5,13 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use ureq::config::Config;
 use ureq::http::Uri;
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 use super::model::{
     GITHUB_LATEST_API_URL, LATEST_MANIFEST_URL, ReleaseAsset, ReleaseManifest, is_valid_sha256_hex,
@@ -82,20 +84,41 @@ fn is_ssrf_blocked_ip(ip: IpAddr) -> bool {
     }
 }
 
-fn fetch_small_https_text(url: &str, accept: &str) -> Result<String, String> {
-    let safe_url = validate_release_url(url)?;
-    let config = Config::builder()
+fn build_native_tls_config() -> TlsConfig {
+    TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build()
+}
+
+pub(crate) fn build_manifest_agent_config() -> Config {
+    Config::builder()
+        .https_only(true)
+        .tls_config(build_native_tls_config())
         .timeout_global(Some(Duration::from_secs(MANIFEST_TIMEOUT_SECS)))
         .max_redirects(5)
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .build();
-    let agent: ureq::Agent = config.into();
-    let resp = agent
+        .build()
+}
+
+pub(crate) fn build_download_agent_config() -> Config {
+    Config::builder()
+        .https_only(true)
+        .tls_config(build_native_tls_config())
+        .timeout_global(Some(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS)))
+        .max_redirects(5)
+        .build()
+}
+
+/// Lazily initialized shared HTTPS agent for small manifest/API/checksum fetches so consecutive
+/// GitHub checks reuse TLS state and keep-alive connections with zero startup overhead.
+fn shared_manifest_agent() -> &'static ureq::Agent {
+    static MANIFEST_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    MANIFEST_AGENT.get_or_init(|| build_manifest_agent_config().into())
+}
+
+fn fetch_small_https_text(url: &str, accept: &str) -> Result<String, String> {
+    let safe_url = validate_release_url(url)?;
+    let resp = shared_manifest_agent()
         .get(&safe_url)
         .header("User-Agent", concat!("NanoDock/", env!("CARGO_PKG_VERSION")))
         .header("Accept", accept)
@@ -228,17 +251,7 @@ where
     }
 
     let safe_url = validate_release_url(&asset.url)?;
-    let config = Config::builder()
-        .timeout_global(Some(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS)))
-        .max_redirects(5)
-        .tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        )
-        .build();
-    let agent: ureq::Agent = config.into();
+    let agent: ureq::Agent = build_download_agent_config().into();
     let resp = agent
         .get(&safe_url)
         .header("User-Agent", concat!("NanoDock/", env!("CARGO_PKG_VERSION")))

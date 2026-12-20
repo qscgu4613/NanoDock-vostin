@@ -534,11 +534,7 @@ impl DockCompositorState {
 
     fn attach_dock_host_backdrop(&mut self, hwnd: isize, layout: ShellWindowLayout) {
         // Match the current GPU blur while the first capture frame is pending.
-        let dock_glass = BackdropStyle {
-            blur_sigma: shell_ui::dock::dock_frost_radius(self.blur_percent) * 0.5,
-            saturation: 1.08,
-            use_effect_brush: true,
-        };
+        let dock_glass = BackdropStyle::dock_liquid_glass(self.blur_percent);
         match HostBackdropController::attach_with_style(hwnd, dock_glass) {
             Ok(mut controller) => {
                 if !controller.uses_effect_brush() {

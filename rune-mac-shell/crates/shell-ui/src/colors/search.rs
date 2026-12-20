@@ -409,3 +409,31 @@ fn dark_search_colors(rt: bool) -> SearchColors {
         icon_app: srgb_rgba(96, 165, 250, 1.0),
     }
 }
+
+/// Translucent green badge fill for Start Menu inline calculator & conversion results.
+#[inline]
+pub fn start_search_calc_badge_bg() -> Color {
+    srgb_rgba(46, 184, 112, 0.20)
+}
+
+/// Translucent blue badge fill for Start Menu local folder results.
+#[inline]
+pub fn start_search_folder_badge_bg() -> Color {
+    srgb_rgba(64, 143, 245, 0.20)
+}
+
+/// Translucent violet badge fill for Start Menu command & direct-run results.
+#[inline]
+pub fn start_search_command_badge_bg() -> Color {
+    srgb_rgba(140, 107, 235, 0.20)
+}
+
+/// High-contrast green glyph foreground for Start Menu calculator badges.
+#[inline]
+pub fn start_search_calc_glyph_fg(dark: bool) -> Color {
+    if dark {
+        srgb_rgba(92, 230, 148, 1.0)
+    } else {
+        srgb_rgba(31, 148, 87, 1.0)
+    }
+}

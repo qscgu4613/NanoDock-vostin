@@ -433,6 +433,68 @@ impl FilesWindowController {
         };
     }
 
+    /// Keeps the trailing Columns / inspector inline Quick Look preview synced with the active
+    /// selection whenever Columns view or the right-hand inspector is visible.
+    pub(super) fn sync_inline_preview(&mut self, state: &mut NanoFilesState) {
+        let needs_preview = self.view_mode == shell_ui::files::FilesViewMode::Columns
+            || state.inspector_visible;
+        if !needs_preview {
+            self.inline_preview_path = None;
+            self.inline_preview_request_id = 0;
+            state.inline_preview = None;
+            return;
+        }
+        let selected_item = state.active_tab().and_then(|tab| {
+            let first_id = tab.selected_ids.first()?;
+            tab.entries
+                .iter()
+                .find(|e| e.id == *first_id || e.path == *first_id)
+                .cloned()
+        });
+        let Some(item) = selected_item else {
+            self.inline_preview_path = None;
+            self.inline_preview_request_id = 0;
+            state.inline_preview = None;
+            return;
+        };
+
+        let path = PathBuf::from(&item.path);
+        if self.inline_preview_path.as_ref() == Some(&path)
+            && state
+                .inline_preview
+                .as_ref()
+                .is_some_and(|(p, _)| p.eq_ignore_ascii_case(&item.path))
+        {
+            return;
+        }
+
+        if state.quick_look.visible && state.quick_look.path.eq_ignore_ascii_case(&item.path) {
+            self.inline_preview_path = Some(path);
+            self.inline_preview_request_id = self.quick_look_request_id;
+            state.inline_preview = Some((item.path, state.quick_look.preview_kind.clone()));
+            return;
+        }
+
+        if item.icon_kind == FilesEntryIconKind::Image {
+            let cached = self.thumb_pixels.get(&path).cloned().or(item.thumbnail);
+            if cached.is_some() {
+                state.inline_preview =
+                    Some((item.path.clone(), QuickLookPreviewKind::Image(cached, 0, 0)));
+            } else {
+                state.inline_preview = None;
+            }
+        } else {
+            state.inline_preview = None;
+        }
+
+        let req_id = self
+            .engine
+            .as_ref()
+            .map_or(0, |eng| eng.request_preview(path.clone()));
+        self.inline_preview_request_id = req_id;
+        self.inline_preview_path = Some(path);
+    }
+
     pub(super) fn open_context_menu(
         &mut self,
         ctx: FilesContextMenuState,

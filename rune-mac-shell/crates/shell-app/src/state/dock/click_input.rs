@@ -658,6 +658,16 @@ impl ShellRuntime {
             let mut out = Vec::new();
             let mut seen = HashSet::new();
             for w in &app.windows {
+                // A tray client may have hidden/destroyed its HWND since the last snapshot.
+                // Preserve shell-hidden windows for the explicit unhide path.
+                let hidden = is_hwnd_app_hidden(w.hwnd);
+                if !self.is_headless && !hidden
+                    && !unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(
+                        windows::Win32::Foundation::HWND(w.hwnd as *mut _)
+                    ) }.as_bool()
+                {
+                    continue;
+                }
                 seen.insert(w.hwnd);
                 let live_min = if self.is_headless {
                     w.is_minimized
@@ -667,7 +677,7 @@ impl ShellRuntime {
                 out.push(DockWindowInfo {
                     hwnd: w.hwnd,
                     is_minimized: live_min,
-                    is_hidden: is_hwnd_app_hidden(w.hwnd),
+                    is_hidden: hidden,
                     last_active_seq: tracker.active_seq_for(w.hwnd),
                     last_minimized_seq: tracker.minimized_seq_for(w.hwnd),
                 });

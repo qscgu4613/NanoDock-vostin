@@ -447,14 +447,13 @@ impl HomeIndicatorHost {
         hmon: isize,
         inst: &mut HomeIndicatorInstance,
         env: &IndicatorSyncEnv,
-        is_fs_here: bool,
         ui_ops: &mut Vec<PendingUiOp>,
         wake_requests: &mut Vec<isize>,
     ) -> bool {
         if inst.pending_recheck_deadline_ms.is_none() {
             return false;
         }
-        if is_fs_here || env.immersive_hidden {
+        if env.immersive_hidden {
             inst.wake_machine.reset();
             inst.pending_recheck_deadline_ms = None;
             return false;
@@ -626,10 +625,11 @@ impl HomeIndicatorHost {
     /// seam rechecks; returns `true` when any indicator is mid-morph or mid-recheck (`10 ms` tick).
     pub(crate) fn sync_visibility_and_rechecks_unlocked(
         host: &Arc<Mutex<Self>>,
+        secondary_docks: &Mutex<super::dock_compositor::SecondaryDocks>,
         runtime: &Arc<ShellRuntime>,
         mono_ms: u64,
         cursor_opt: Option<(i32, i32)>,
-        immersive_hidden: bool,
+        game_monitor: Option<isize>,
         fs_monitors: &HashSet<isize>,
     ) -> bool {
         let entries: Vec<(isize, Arc<Mutex<HomeIndicatorInstance>>)> = {
@@ -659,11 +659,11 @@ impl HomeIndicatorHost {
             let cfg = store.settings();
             (cfg.preferences.indicator,(cfg.indicator_length, cfg.indicator_thickness, cfg.indicator_white,cfg.preferences.indicator_offset,cfg.preferences.activation_delay))
         };
-        let env = IndicatorSyncEnv {
+        let mut env = IndicatorSyncEnv {
             style,
             mono_ms,
             cursor_opt,
-            immersive_hidden,
+            immersive_hidden: false,
             left_button_down: is_left_mouse_button_down(),
             light_bg: runtime.is_menubar_light_wallpaper(),
             reduce_tp: runtime.effective_reduce_transparency(),
@@ -679,6 +679,7 @@ impl HomeIndicatorHost {
         for (hmon, inst_arc) in entries {
             let mut inst = inst_arc.lock().unwrap_or_else(|e| e.into_inner());
             let is_fs_here = fs_monitors.contains(&hmon);
+            env.immersive_hidden = game_monitor == Some(hmon);
 
             Self::sync_instance_visual_flags(&mut inst, &env, is_fs_here, &mut ui_ops);
 
@@ -686,7 +687,6 @@ impl HomeIndicatorHost {
                 hmon,
                 &mut inst,
                 &env,
-                is_fs_here,
                 &mut ui_ops,
                 &mut wake_requests,
             ) {
@@ -702,15 +702,17 @@ impl HomeIndicatorHost {
             }
             let waking_suppressed = inst.waking_dock_until_ms.is_some();
 
-            let dock_expanded_here = (hmon == active_dock_hmon)
-                && !(dock_hidden
-                    && (dock_hide_progress >= HOME_INDICATOR_DOCK_RETRACT_EMERGE_PROGRESS
-                        || dock_fs_hidden));
+            let dock_expanded_here = if hmon == active_dock_hmon {
+                !(dock_hidden && (dock_hide_progress >= HOME_INDICATOR_DOCK_RETRACT_EMERGE_PROGRESS
+                    || dock_fs_hidden))
+            } else {
+                secondary_docks.try_lock().is_ok_and(|docks| docks.expanded(hmon))
+            };
             if Self::update_instance_visibility(
                 &mut inst,
                 mono_ms,
                 dock_expanded_here,
-                immersive_hidden || is_fs_here || !enabled,
+                env.immersive_hidden || !enabled,
                 waking_suppressed,
                 &mut ui_ops,
                 &mut win32_actions,

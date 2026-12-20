@@ -29,7 +29,6 @@ pub(super) struct DockMigrationTickCtx<'a> {
     pub(super) mouse_button_down: bool,
     pub(super) window_movesize_active: bool,
     pub(super) user_auto_hide: bool,
-    pub(super) immersive_hidden: bool,
     pub(super) reduce_motion: bool,
     pub(super) motion_cfg: &'a MotionConfig,
     pub(super) topology: &'a MonitorTopology,
@@ -44,7 +43,23 @@ pub(super) struct DockMigrationTickCtx<'a> {
 
 pub(super) fn tick_dock_migration_and_wake(mut ctx: DockMigrationTickCtx<'_>) {
     let rt_active_dock = ctx.runtime.active_dock_monitor();
+    if ctx.runtime.dock_all_displays.load(Ordering::Acquire) {
+        ctx.dock_state.pointer_monitor = None;
+        if ctx.migration_ctrl.is_migrating() {
+            ctx.migration_ctrl.set_active_dock_monitor(rt_active_dock);
+        }
+        if ctx.runtime.take_pending_home_indicator_dock_wake()
+            .is_some_and(|request| request.monitor_id == rt_active_dock)
+        {
+            wake_dock_on_current_monitor(&mut ctx);
+        }
+        return;
+    }
     if !ctx.runtime.separate_spaces_enabled() {
+        ctx.dock_state.pointer_monitor = None;
+        if ctx.migration_ctrl.is_migrating() {
+            ctx.migration_ctrl.set_active_dock_monitor(rt_active_dock);
+        }
         let preferred=ctx.runtime.settings_store.lock().unwrap_or_else(|e|e.into_inner()).settings().preferences.monitor;
         if let Some(monitor)=ctx.topology.monitors().get(preferred as usize) {
             if monitor.hmonitor!=rt_active_dock {
@@ -62,12 +77,31 @@ pub(super) fn tick_dock_migration_and_wake(mut ctx: DockMigrationTickCtx<'_>) {
         *ctx.migration_ctrl = DockMigrationController::new(rt_active_dock);
     }
 
-    let cursor_on_fs_monitor = ctx.cursor_opt.is_some_and(|(x, y)| {
+    let candidate = ctx.cursor_opt.and_then(|(x, y)| ctx.topology.monitor_at_point(x, y))
+        .filter(|d| d.hmonitor != rt_active_dock && !ctx.ecology.cached_fs_monitors.contains(&d.hmonitor))
+        .filter(|_| !ctx.mouse_button_down && !ctx.window_movesize_active
+            && !ctx.runtime.is_dock_drag_active() && !ctx.runtime.is_dock_popover_open()
+            && !ctx.migration_ctrl.is_migrating());
+    if let Some(target) = candidate.copied() {
+        if pointer_settled(&mut ctx.dock_state.pointer_monitor, target.hmonitor, ctx.now_ms) {
+            ctx.migration_ctrl.set_active_dock_monitor(target.hmonitor);
+            handle_dock_migration_action(DockMigrationAction::RepositionToMonitor {
+                target, animate_present: false, present_duration_ms: 0, reduce_motion: true,
+            }, &mut ctx);
+            return;
+        }
+    } else {
+        ctx.dock_state.pointer_monitor = None;
+    }
+    if ctx.runtime.dock_position() != shell_win32::DockEdge::Bottom {
+        return;
+    }
+    let cursor_on_game_monitor = ctx.cursor_opt.is_some_and(|(x, y)| {
         ctx.topology
             .monitor_at_point(x, y)
-            .is_some_and(|d| ctx.ecology.cached_fs_monitors.contains(&d.hmonitor))
+            .is_some_and(|d| ctx.ecology.game_monitor == Some(d.hmonitor))
     });
-    let mig_cursor_px = if ctx.immersive_hidden || cursor_on_fs_monitor {
+    let mig_cursor_px = if cursor_on_game_monitor {
         None
     } else {
         ctx.cursor_opt
@@ -91,6 +125,14 @@ pub(super) fn tick_dock_migration_and_wake(mut ctx: DockMigrationTickCtx<'_>) {
     if let Some(wake_req) = ctx.runtime.take_pending_home_indicator_dock_wake() {
         handle_home_indicator_dock_wake(wake_req.monitor_id, &mut ctx);
     }
+}
+
+fn pointer_settled(pending: &mut Option<(isize, u64)>, monitor: isize, now_ms: u64) -> bool {
+    if let Some((id, since)) = *pending && id == monitor {
+        return now_ms.saturating_sub(since) >= 120;
+    }
+    *pending = Some((monitor, now_ms));
+    false
 }
 
 fn build_dock_migration_config(
@@ -167,7 +209,7 @@ fn handle_dock_migration_action(
             ctx.dock_state.machine.reset_peek();
             ctx.ecology.update_dock_dodge(ctx.runtime, ctx.motion_cfg, target.hmonitor);
             let target_is_fs = ctx.ecology.cached_dock_fs;
-            let animate_present = animate_present && !target_is_fs && !ctx.immersive_hidden;
+            let animate_present = animate_present && !target_is_fs;
             ctx.runtime
                 .fullscreen_active
                 .store(target_is_fs, Ordering::Release);
@@ -202,7 +244,7 @@ fn handle_dock_migration_action(
 }
 
 fn handle_home_indicator_dock_wake(monitor_id: isize, ctx: &mut DockMigrationTickCtx<'_>) {
-    if ctx.immersive_hidden || ctx.ecology.cached_fs_monitors.contains(&monitor_id) {
+    if ctx.ecology.game_monitor == Some(monitor_id) {
         return;
     }
     let current_dock_hmon = ctx.runtime.active_dock_monitor();
@@ -215,7 +257,8 @@ fn handle_home_indicator_dock_wake(monitor_id: isize, ctx: &mut DockMigrationTic
 }
 
 fn wake_dock_on_current_monitor(ctx: &mut DockMigrationTickCtx<'_>) {
-    if ctx.immersive_hidden || ctx.ecology.cached_dock_fs {
+    if ctx.ecology.game_monitor == Some(ctx.runtime.active_dock_monitor())
+        || ctx.dock_state.fs_machine.is_transitioning() {
         return;
     }
     if ctx.ecology.cached_dock_fs {
@@ -230,7 +273,6 @@ fn wake_dock_on_current_monitor(ctx: &mut DockMigrationTickCtx<'_>) {
     ctx.runtime.dock_peek_active.store(true, Ordering::Release);
     ctx.runtime.set_dock_hide_progress(0.0);
     let dc_ui = Arc::clone(ctx.dock_compositor);
-    let suppress_topmost = ctx.ecology.cached_dock_mode.is_exclusive_d3d();
     let fs_now = ctx.ecology.cached_dock_fs;
     ctx.runtime.dock_handle.update(move |state, _| {
         let _stage = enter_ui_stage(UiStage::DockSync);
@@ -240,7 +282,7 @@ fn wake_dock_on_current_monitor(ctx: &mut DockMigrationTickCtx<'_>) {
                 comp.set_fullscreen_hidden(false, false, resting);
                 comp.set_auto_hidden(false);
             } else {
-                comp.set_auto_hidden_with_topmost(false, !suppress_topmost);
+                comp.set_auto_hidden(false);
             }
         }
         state.wake_from_home_indicator();
@@ -311,4 +353,18 @@ fn recall_dock_to_target_monitor(
         ctx.dock_compositor,
         ctx.popovers,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pointer_settled;
+
+    #[test]
+    fn pointer_crossing_an_intermediate_monitor_restarts_dwell() {
+        let mut pending = None;
+        assert!(!pointer_settled(&mut pending, 2, 10));
+        assert!(!pointer_settled(&mut pending, 3, 110));
+        assert!(!pointer_settled(&mut pending, 3, 135));
+        assert!(pointer_settled(&mut pending, 3, 230));
+    }
 }

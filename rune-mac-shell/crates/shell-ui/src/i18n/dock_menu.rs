@@ -96,9 +96,39 @@ pub fn build_dock_menu(
     if !items.is_empty() {
         items.push(PopoverMenuItem::Separator);
     }
+    let strings = locale.strings();
     items.push(PopoverMenuItem::action(
         "shell:dock_preferences",
         Label::DockPreferences.text(locale),
     ));
+    items.push(PopoverMenuItem::Separator);
+    items.push(PopoverMenuItem::action(
+        "dock:restart_nanodock",
+        strings.menu_restart_nanodock,
+    ));
+    items.push(
+        PopoverMenuItem::action("dock:quit_nanodock", strings.menu_quit_nanodock)
+            .destructive(true),
+    );
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_context_menu_includes_restart_and_quit_nanodock_actions() {
+        let items = build_dock_menu(UiLocale::ZhCn, &[], DockMenuState::default());
+        assert!(items.iter().any(|it| matches!(
+            it,
+            PopoverMenuItem::Action { id, label, .. }
+                if id == "dock:restart_nanodock" && label == "重启 NanoDock"
+        )));
+        assert!(items.iter().any(|it| matches!(
+            it,
+            PopoverMenuItem::Action { id, label, destructive, .. }
+                if id == "dock:quit_nanodock" && label == "退出 NanoDock" && *destructive
+        )));
+    }
 }

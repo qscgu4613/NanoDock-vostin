@@ -8,8 +8,7 @@
 use rune::{Cx, El, Key, KeyEvent, Spring, Tx, col, el};
 
 use crate::colors::{
-    FloatingElevation, GlassMaterialVariant, apply_floating_elevation_shadow,
-    apply_popover_dual_hairline_bezel_with_accessibility, fg_muted, fg_primary, fg_secondary,
+    FloatingElevation, apply_floating_elevation_shadow, fg_muted, fg_primary, fg_secondary,
     popover_card_border, popover_card_fill, popover_hover_fill, popover_separator,
 };
 pub use crate::tokens::{
@@ -35,15 +34,24 @@ mod model;
 mod scrollbar;
 #[path = "apps_launcher_sections/sections.rs"]
 mod sections;
+#[path = "apps_launcher_sections/start_search_view.rs"]
+mod start_search_view;
+#[path = "apps_launcher_sections/start_views.rs"]
+mod start_views;
 #[path = "apps_launcher_sections/state.rs"]
 mod state;
+#[path = "apps_launcher_sections/state_navigation.rs"]
+mod state_navigation;
 
 pub use model::{
-    AppsLauncherCallbacks, AppsLauncherCategory, AppsLauncherItem, AppsLauncherPinCallback,
-    AppsLauncherProgressCallback, AppsLauncherQueryCallback, AppsLauncherRenameCallback,
-    AppsLauncherSimpleCallback, AppsLauncherStringCallback, AppsLauncherSyncQueryCallback,
-    AppsLauncherToolbarCallback, AppsLauncherVisibleStartCallback, LauncherSortMode,
-    LauncherToolbarAction, StartMenuAction, StartMenuActionCallback,
+    AppsLauncherCallbacks, AppsLauncherCategory, AppsLauncherDropFilesCallback, AppsLauncherItem,
+    AppsLauncherPinCallback, AppsLauncherProgressCallback, AppsLauncherQueryCallback,
+    AppsLauncherRenameCallback, AppsLauncherSimpleCallback, AppsLauncherStringCallback,
+    AppsLauncherSyncQueryCallback, AppsLauncherToolbarCallback, AppsLauncherVisibleStartCallback,
+    LauncherSortMode, LauncherToolbarAction, StartMenuAction, StartMenuActionCallback,
+    StartMenuSearchActionCallback, StartMenuSearchSyncCallback, StartMenuViewMode,
+    StartMenuViewModeCallback, StartSearchAction, StartSearchItem, StartSearchResultKind,
+    StartSearchScope,
 };
 pub use state::AppsLauncherState;
 
@@ -84,14 +92,23 @@ pub(super) fn scrollbar_thumb_tint_spring(reduce_motion: bool) -> Spring {
 
 fn build_launcher_card(s: &AppsLauncherState, clipped_content: El, dark: bool, scale: f32) -> El {
     let margin = s.shadow_margin_dip.max(0.0);
-    let material = crate::surface_material::SurfaceMaterial::popover(
-        GlassMaterialVariant::Regular,
+    // Reuse the exact Dock Liquid Glass material (`SurfaceMaterial::dock` with no extra
+    // `.fill(lens_track_color)` underneath) so the Nano Start Menu matches the Dock bar's
+    // Liquid Glass optics 1:1 while preserving Frosted and Reduce Transparency fallbacks.
+    let mut material = crate::surface_material::SurfaceMaterial::dock(
         s.surface_style,
         dark,
         s.reduce_transparency,
     )
-    .with_dpi_scale(scale);
-    let is_liquid_glass = material.is_liquid_glass();
+    .with_dpi_scale(scale)
+    .with_shadow(crate::surface_material::SurfaceShadow::None);
+    if material.is_frosted() {
+        material = material.with_frosted_fill(crate::colors::frosted_surface_fill(
+            dark,
+            false,
+            s.surface_style.glass_tinted,
+        ));
+    }
     let mut card_shell = material.apply(
         col()
             .key(format!("apps-launcher-card-{}", s.open_generation))
@@ -108,17 +125,7 @@ fn build_launcher_card(s: &AppsLauncherState, clipped_content: El, dark: bool, s
         card_shell.w_full().h_full()
     };
 
-    let framed = if is_liquid_glass {
-        card_shell
-    } else {
-        apply_popover_dual_hairline_bezel_with_accessibility(
-            card_shell,
-            scale,
-            dark,
-            s.reduce_transparency,
-        )
-    };
-    framed
+    card_shell
         .origin(0.5, 0.0)
         .live_scale(&s.enter_scale)
         .live_opacity(&s.enter_opacity)
@@ -147,6 +154,9 @@ fn wrap_launcher_root(card: El, margin: f32) -> El {
                         || state.toolbar_menu_open
                     {
                         state.dismiss_tile_context_menu();
+                    } else if state.expanded_category_group.is_some() {
+                        state.close_category_group();
+                        tx.wake_after(std::time::Duration::ZERO);
                     } else if state.floating_folder.is_some() {
                         if let Some(fi) = state.floating_folder {
                             let name = state.floating_folder_title.text.clone();
@@ -190,7 +200,14 @@ fn wrap_launcher_root(card: El, margin: f32) -> El {
                 }
                 _ => false,
             },
-        );
+        )
+        .on_drop_files(|state: &mut AppsLauncherState, paths, _| {
+            if !paths.is_empty()
+                && let Some(cb) = &state.callbacks.on_drop_add_apps
+            {
+                cb(paths.to_vec());
+            }
+        });
 
     if margin > 0.0 {
         let outer_pad = 1.0_f32.min(margin);
@@ -244,45 +261,62 @@ pub fn apps_launcher_view(s: &AppsLauncherState, cx: &mut Cx<AppsLauncherState>)
         .padding(APPS_LAUNCHER_PADDING_DIP)
         .gap(8.0);
     if !s.search_bottom { inner=inner.child(search_bar()); }
-    inner=inner.child(chips_row);
 
-    // 3. Optional Recently Launched row (up to 6 recent launches when query is empty & `All` selected).
-    if s.should_show_recent_row() {
-        inner = inner.child(build_recent_section(s, &ctx));
-    }
-
-    // 4. Main application grid section header + editable tile grid or virtualized fallback.
-    let use_editable_grid = s.query.text.trim().is_empty()
-        && s.selected_category == AppsLauncherCategory::All
-        && !s.floating_tiles.is_empty();
-    let visible = s.visible_apps();
-    let section_header = build_grid_section_header(
-        s,
-        if use_editable_grid {
-            s.floating_tiles.len()
-        } else {
-            visible.len()
-        },
-        &ctx,
-    );
-    let grid_container = if use_editable_grid {
-        el().key("apps-launcher-grid-viewport")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(floating_grid::build_floating_editable_grid(s, &ctx))
+    if s.is_start_search_active() {
+        inner = inner.child(start_search_view::build_start_search_view(s, &ctx));
     } else {
-        let scroll_viewport = build_grid_scroll_viewport(s, &visible, &ctx);
-        let scrollbar_track = build_scrollbar_track(s);
-        el().key("apps-launcher-grid-viewport")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .child(scroll_viewport)
-            .child(scrollbar_track)
-    };
+        if s.view_mode != StartMenuViewMode::Grouped {
+            inner = inner.child(chips_row);
+        }
 
-    inner = inner.child(section_header).child(grid_container);
+        // 3. Optional Recently Launched row (up to 6 recent launches when query is empty & `All` selected).
+        if s.should_show_recent_row() {
+            inner = inner.child(build_recent_section(s, &ctx));
+        }
+
+        // 4. Main application view: `Grid` (editable/virtualized), `Grouped` (category cards), or `List` (A–Z).
+        let use_editable_grid = s.view_mode == StartMenuViewMode::Grid
+            && s.query.text.trim().is_empty()
+            && s.selected_category == AppsLauncherCategory::All
+            && !s.floating_tiles.is_empty();
+        let visible = s.visible_apps();
+        let header_count = match s.view_mode {
+            StartMenuViewMode::Grouped => s.all_apps.len(),
+            StartMenuViewMode::List => visible.len(),
+            StartMenuViewMode::Grid => {
+                if use_editable_grid {
+                    s.floating_tiles.len()
+                } else {
+                    visible.len()
+                }
+            }
+        };
+        let section_header = build_grid_section_header(s, header_count, &ctx);
+        let body_viewport = match s.view_mode {
+            StartMenuViewMode::Grouped => start_views::build_grouped_category_view(s, &ctx),
+            StartMenuViewMode::List => start_views::build_list_view(s, &ctx),
+            StartMenuViewMode::Grid => {
+                if use_editable_grid {
+                    el().key("apps-launcher-grid-viewport")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .child(floating_grid::build_floating_editable_grid(s, &ctx))
+                } else {
+                    let scroll_viewport = build_grid_scroll_viewport(s, &visible, &ctx);
+                    let scrollbar_track = build_scrollbar_track(s);
+                    el().key("apps-launcher-grid-viewport")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .child(scroll_viewport)
+                        .child(scrollbar_track)
+                }
+            }
+        };
+
+        inner = inner.child(section_header).child(body_viewport);
+    }
     if s.search_bottom {
         inner = inner.child(search_bar());
     }
@@ -299,6 +333,9 @@ pub fn apps_launcher_view(s: &AppsLauncherState, cx: &mut Cx<AppsLauncherState>)
 
     if let Some(folder_overlay) = floating_grid::build_floating_folder_overlay(s, &ctx) {
         clipped_content = clipped_content.child(folder_overlay);
+    }
+    if let Some(group_overlay) = start_views::build_grouped_folder_overlay(s, &ctx) {
+        clipped_content = clipped_content.child(group_overlay);
     }
     if s.toolbar_menu_open {
         let anchor_y = if s.search_bottom {

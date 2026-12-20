@@ -39,10 +39,10 @@ pub use fan_layout::{
 pub use fsm::StageManagerEngine;
 pub use fsm_types::{
     MonitorStageLayoutHint, MonitorWorkspace, STAGE_DESKTOP_REVEAL_MAX_MOVE_PX,
-    STAGE_DOCK_SNAP_BAND_DIP, STAGE_DRAG_OUT_MERGE_DIP, STAGE_FLIGHT_LANDING_GUARD_MS,
-    STAGE_FLIGHT_START_GUARD_MS, STAGE_SELF_MUTATION_GUARD_MS, STAGE_SIDEBAR_MAX_VISIBLE_GROUPS,
-    StageAnimMode, StageEffect, StageGroup, StageId, StageManagerConfig, StageMoveContext,
-    StageSpringPreset, StageWindowRecord,
+    STAGE_DOCK_SNAP_BAND_DIP, STAGE_DRAG_OUT_MERGE_DIP, STAGE_FLIGHT_INTERRUPT_GUARD_MS,
+    STAGE_FLIGHT_LANDING_GUARD_MS, STAGE_FLIGHT_START_GUARD_MS, STAGE_SELF_MUTATION_GUARD_MS,
+    STAGE_SIDEBAR_MAX_VISIBLE_GROUPS, StageAnimMode, StageEffect, StageGroup, StageId,
+    StageManagerConfig, StageMoveContext, StageSpringPreset, StageWindowRecord,
 };
 pub use layout::{
     PhysicalFlightFrame, STAGE_BADGE_QUAD_PAD_RATIO, STAGE_BADGE_SHADOW_MARGIN_DIP,

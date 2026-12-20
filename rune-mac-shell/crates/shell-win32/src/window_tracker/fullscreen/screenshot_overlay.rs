@@ -11,7 +11,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindow, IsWindowVisible, WS_CAPTION, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    IsIconic, IsWindow, IsWindowVisible, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 use windows::core::BOOL;
@@ -81,10 +81,11 @@ fn classify_screenshot_candidate(w: &ScreenshotOverlayProbe<'_>) -> bool {
     if !is_topmost {
         return false;
     }
-    let is_tool = (w.ex_style & WS_EX_TOOLWINDOW.0) != 0;
-    let is_borderless_no_taskbar =
-        (w.style & WS_CAPTION.0) == 0 && (w.ex_style & WS_EX_APPWINDOW.0) == 0;
-    is_tool || is_borderless_no_taskbar
+    // A topmost borderless player or game is not a capture mask.
+    (w.ex_style & WS_EX_TOOLWINDOW.0) != 0
+        && ["Weixin.exe", "WeChat.exe", "QQ.exe", "TIM.exe"]
+            .iter()
+            .any(|exe| w.exe_name.eq_ignore_ascii_case(exe))
 }
 
 /// Pure, unit-testable detector evaluating whether any visible non-transparent external window

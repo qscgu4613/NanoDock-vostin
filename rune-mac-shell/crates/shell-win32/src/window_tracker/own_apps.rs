@@ -19,6 +19,10 @@ pub const OWN_APP_ID_MONITOR: &str = "nanodock.monitor";
 pub const OWN_APP_ID_WIDGETS: &str = "nanodock.widgets";
 /// Stable Dock / WindowTracker app ID for the NanoSearch window.
 pub const OWN_APP_ID_SEARCH: &str = "nanodock.search";
+/// Stable Dock / WindowTracker app ID for the NanoAppManager window.
+pub const OWN_APP_ID_APPMGR: &str = "nanodock.appmgr";
+/// Stable Dock / WindowTracker app ID for NanoArchive windows.
+pub const OWN_APP_ID_ARCHIVE: &str = "nanodock.archive";
 
 /// Identity metadata for an in-process top-level application window managed by NanoDock.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +105,8 @@ pub fn is_own_managed_app_id(app_id: &str) -> bool {
         || trimmed.eq_ignore_ascii_case(OWN_APP_ID_MONITOR)
         || trimmed.eq_ignore_ascii_case(OWN_APP_ID_WIDGETS)
         || trimmed.eq_ignore_ascii_case(OWN_APP_ID_SEARCH)
+        || trimmed.eq_ignore_ascii_case(OWN_APP_ID_APPMGR)
+        || trimmed.eq_ignore_ascii_case(OWN_APP_ID_ARCHIVE)
 }
 
 /// Returns `true` when `hwnd` belongs to our own process and is a shell overlay (i.e. NOT one of

@@ -116,11 +116,23 @@ impl AppMgrWindowController {
     /// Attaches the live Win32 HWND, registers with `ShellRuntime`, and initializes non-layered
     /// `HostBackdropController`.
     pub(super) fn attach_hwnd(&mut self, wh: &WindowHandle, hwnd: isize) {
+        let prev = self.hwnd;
         self.window_handle = Some(wh.clone());
         self.hwnd = hwnd;
         self.open = true;
+        if prev != 0 && prev != hwnd {
+            shell_win32::unregister_own_app_window(prev);
+            if let Some(rt) = self.runtime.as_ref().and_then(Weak::upgrade) {
+                rt.notify_stage_manager_own_app_closed(prev);
+            }
+        }
+        shell_win32::register_own_app_window(
+            hwnd,
+            shell_win32::OwnAppWindowSpec::new(shell_win32::OWN_APP_ID_APPMGR, "NanoAppManager"),
+        );
         if let Some(rt) = self.runtime.as_ref().and_then(Weak::upgrade) {
-            rt.register_own_hwnd(hwnd);
+            rt.request_tracker_refresh(false);
+            rt.notify_stage_manager_own_app_shown(hwnd);
         }
         if let Ok(backdrop) =
             HostBackdropController::attach_with_style(hwnd, BackdropStyle::popover())
@@ -138,10 +150,12 @@ impl AppMgrWindowController {
         self.hwnd = 0;
         self.open = false;
         self.release_enrichment();
-        if old != 0
-            && let Some(rt) = self.runtime.as_ref().and_then(Weak::upgrade)
-        {
-            rt.unregister_own_hwnd(old);
+        if old != 0 {
+            shell_win32::unregister_own_app_window(old);
+            if let Some(rt) = self.runtime.as_ref().and_then(Weak::upgrade) {
+                rt.request_tracker_refresh(false);
+                rt.notify_stage_manager_own_app_closed(old);
+            }
         }
     }
 
@@ -169,9 +183,7 @@ impl AppMgrWindowController {
         self_weak: &Weak<Mutex<Self>>,
     ) {
         self.open = true;
-        self.handle.open();
-        self.handle.show();
-        self.handle.focus();
+        crate::app::standalone::present_window_handle(&self.handle, self.hwnd);
         self.sync_backdrop();
 
         if let Some(target) = focus_app {

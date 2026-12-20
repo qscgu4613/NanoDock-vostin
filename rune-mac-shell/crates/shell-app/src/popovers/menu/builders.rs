@@ -112,9 +112,22 @@ pub fn build_dock_app_menu_content(
         items.push(PopoverMenuItem::Separator);
     }
 
-    if entry.launch_path.is_some() || entry.exe_path.is_some()
-        || matches!(entry.app_id.as_str(), shell_win32::OWN_APP_ID_SETTINGS
-            | shell_win32::OWN_APP_ID_FILES | shell_win32::OWN_APP_ID_MONITOR)
+    let is_nanodock_self = is_nanodock_shell_entry(&entry);
+    if is_nanodock_self {
+        items.push(PopoverMenuItem::action(
+            "dock:restart_nanodock",
+            s.menu_restart_nanodock,
+        ));
+        items.push(PopoverMenuItem::action(
+            "dock:safe_quit_nanodock",
+            s.menu_safe_quit_nanodock,
+        ));
+    } else if entry.launch_path.is_some()
+        || entry.exe_path.is_some()
+        || matches!(
+            entry.app_id.as_str(),
+            shell_win32::OWN_APP_ID_FILES | shell_win32::OWN_APP_ID_MONITOR
+        )
     {
         items.push(PopoverMenuItem::action(
             format!("dock:new_window:{}", entry.app_id),
@@ -184,12 +197,14 @@ pub fn build_dock_app_menu_content(
         )
         .enabled(has_running_windows),
     );
-    items.push(
-        PopoverMenuItem::action(format!("dock:quit:{}", entry.app_id), s.menu_quit)
-            .enabled(entry.is_running || is_background_tray_resident)
-            .alt(format!("dock:force_quit:{}", entry.app_id), s.menu_force_quit)
-            .alt_destructive(true),
-    );
+    if !is_nanodock_self {
+        items.push(
+            PopoverMenuItem::action(format!("dock:quit:{}", entry.app_id), s.menu_quit)
+                .enabled(entry.is_running || is_background_tray_resident)
+                .alt(format!("dock:force_quit:{}", entry.app_id), s.menu_force_quit)
+                .alt_destructive(true),
+        );
+    }
 
     Some(PopoverContent::Menu {
         title: Some(truncate_menu_label(&entry.title, 30, locale)),
@@ -375,6 +390,49 @@ pub(crate) fn build_widgets_popover_content(
     PopoverContent::Menu { title: None, items }
 }
 
+fn is_nanodock_shell_entry(entry: &shell_win32::DockAppEntry) -> bool {
+    let app_id = entry.app_id.trim();
+    if app_id.eq_ignore_ascii_case(shell_win32::OWN_APP_ID_SETTINGS) {
+        return true;
+    }
+    // Other in-process Nano suite apps (NanoFiles, NanoMonitor, NanoSearch, NanoAppManager,
+    // NanoArchive, Widgets) share our executable path (`NanoDock.exe` / `shell-app.exe`) and must
+    // NOT be treated as the main NanoDock shell entry.
+    if shell_win32::is_own_managed_app_id(app_id) {
+        return false;
+    }
+    let current_exe = std::env::current_exe().ok();
+    let path_is_self_exe = |path: &std::path::Path| -> bool {
+        if let Some(ref cur) = current_exe
+            && path
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&cur.to_string_lossy())
+        {
+            return true;
+        }
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("nanodock.exe")
+                    || name.eq_ignore_ascii_case("shell-app.exe")
+            })
+    };
+    if entry.exe_path.as_deref().is_some_and(path_is_self_exe)
+        || entry.launch_path.as_deref().is_some_and(path_is_self_exe)
+    {
+        return true;
+    }
+    entry
+        .launch_path
+        .as_deref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("nanodock"))
+        || app_id.eq_ignore_ascii_case("nanodock")
+        || app_id.eq_ignore_ascii_case("nanodock.exe")
+        || app_id.eq_ignore_ascii_case("shell-app.exe")
+}
+
 fn truncate_menu_label(text: &str, max_chars: usize, locale: UiLocale) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -386,5 +444,69 @@ fn truncate_menu_label(text: &str, max_chars: usize, locale: UiLocale) -> String
     } else {
         let kept: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
         format!("{kept}…")
+    }
+}
+
+#[cfg(test)]
+mod nanodock_menu_tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn stub_entry(app_id: &str, title: &str, exe: Option<&str>, launch: Option<&str>) -> shell_win32::DockAppEntry {
+        shell_win32::DockAppEntry {
+            app_id: app_id.to_string(),
+            title: title.to_string(),
+            exe_path: exe.map(PathBuf::from),
+            launch_path: launch.map(PathBuf::from),
+            is_pinned: true,
+            is_running: true,
+            is_active: false,
+            is_flashing: false,
+            unread_count: 0,
+            first_seen_seq: 0,
+            hwnds: vec![],
+            windows: vec![],
+        }
+    }
+
+    #[test]
+    fn identifies_nanodock_shell_entries_without_matching_sub_apps() {
+        assert!(is_nanodock_shell_entry(&stub_entry(
+            shell_win32::OWN_APP_ID_SETTINGS,
+            "NanoDock",
+            Some(r"C:\Program Files\NanoDock\NanoDock.exe"),
+            None,
+        )));
+        assert!(is_nanodock_shell_entry(&stub_entry(
+            "desktop:nanodock.lnk",
+            "NanoDock",
+            Some(r"C:\Program Files\NanoDock\NanoDock.exe"),
+            Some(r"C:\Users\Public\Desktop\NanoDock.lnk"),
+        )));
+        assert!(is_nanodock_shell_entry(&stub_entry(
+            "desktop:nanodock.lnk",
+            "NanoDock",
+            None,
+            Some(r"C:\Users\Public\Desktop\NanoDock.lnk"),
+        )));
+        assert!(!is_nanodock_shell_entry(&stub_entry(
+            shell_win32::OWN_APP_ID_FILES,
+            "NanoFiles",
+            Some(r"C:\Program Files\NanoDock\NanoDock.exe"),
+            None,
+        )));
+        assert!(!is_nanodock_shell_entry(&stub_entry(
+            shell_win32::OWN_APP_ID_MONITOR,
+            "NanoMonitor",
+            Some(r"C:\Program Files\NanoDock\shell-app.exe"),
+            None,
+        )));
+        assert!(!is_nanodock_shell_entry(&stub_entry(
+            "notepad.exe",
+            "Notepad",
+            Some(r"C:\Windows\notepad.exe"),
+            None,
+        )));
     }
 }

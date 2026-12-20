@@ -26,7 +26,7 @@ use super::cloak::{
     ActiveFlightController, WindowCloakTable, reveal_incoming_group_atomically,
 };
 use super::drag_overlay::StageDragVisualState;
-use super::filter::enumerate_stage_windows;
+use super::filter::{enumerate_stage_windows, query_foreground_root_owner_hwnd};
 use super::flight_wnd::StageFlightCanvasWindow;
 use super::icon_extractor::{DockIconLookupFn, IconArrayGpuCache, StaIconWorker};
 use super::mouse_hook::MouseSeamHookGuard;
@@ -312,6 +312,28 @@ impl StageManagerHandle {
         {
             set.remove(&hwnd);
         }
+    }
+
+    /// Notifies Stage Manager immediately after an in-process NanoDock application window finishes
+    /// registering via `shell_win32::register_own_app_window`, eliminating the creation race where
+    /// Win32 emits `EVENT_OBJECT_SHOW` before Rune's `.on_window` callback registers the HWND.
+    pub fn notify_own_app_window_shown(&self, hwnd: isize) {
+        if hwnd == 0 || !self.is_enabled() {
+            return;
+        }
+        self.post_if_active(BusEvent::WinShow(hwnd));
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize };
+        if fg == hwnd {
+            self.post_if_active(BusEvent::WinForeground(hwnd));
+        }
+    }
+
+    /// Notifies Stage Manager immediately when an in-process NanoDock application window closes.
+    pub fn notify_own_app_window_closed(&self, hwnd: isize) {
+        if hwnd == 0 || !self.is_enabled() {
+            return;
+        }
+        self.post_if_active(BusEvent::WinDestroy(hwnd));
     }
 
     /// Returns `true` wait-free when Stage Manager is enabled and actively manages `hwnd`.
@@ -895,11 +917,12 @@ pub(super) fn snapshot_own_hwnds(st: &OrchestratorState) -> HashSet<isize> {
 pub(super) fn sync_all_windows_initial(st: &mut OrchestratorState) {
     let own = snapshot_own_hwnds(st);
     let cloaked_set: HashSet<isize> = st.cloaks.cloaked_hwnds().into_iter().collect();
-    for rec in enumerate_stage_windows(&own, &cloaked_set) {
-        register_record_bookkeeping(st, &rec);
-        let eff = st.engine.upsert_window(rec);
-        apply_effects(st, eff);
+    let fg_hwnd = query_foreground_root_owner_hwnd();
+    let records = enumerate_stage_windows(&own, &cloaked_set);
+    for rec in &records {
+        register_record_bookkeeping(st, rec);
     }
+    st.engine.seed_initial_windows(records, fg_hwnd);
 }
 
 pub(super) fn rebuild_topology_and_hosts(st: &mut OrchestratorState) {

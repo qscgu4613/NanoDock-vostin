@@ -42,6 +42,19 @@ impl ShellRuntime {
         }
     }
 
+    /// Registers a callback notified whenever global surface material, theme, Reduce Transparency,
+    /// or locale changes so open NanoShot surfaces (such as the History rail) stay in sync.
+    pub fn set_shot_appearance_sync_callback(&self, cb: SurfaceWakeFn) {
+        let _ = self.shot_appearance_sync_cb.set(cb);
+    }
+
+    /// Synchronizes global surface material, theme, Reduce Transparency, and locale into NanoShot.
+    pub fn sync_shot_appearance(&self) {
+        if let Some(cb) = std::sync::OnceLock::get(&self.shot_appearance_sync_cb) {
+            cb();
+        }
+    }
+
     /// Registers a click interceptor for NanoShot completion toast banners.
     pub fn set_shot_toast_click_callback(&self, cb: Arc<dyn Fn(u32) -> bool + Send + Sync>) {
         let _ = self.shot_toast_click_cb.set(cb);

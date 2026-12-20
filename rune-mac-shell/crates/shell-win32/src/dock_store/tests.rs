@@ -1397,3 +1397,42 @@ fn schema_v8_migrates_legacy_win_e_takeover_and_preserves_explicit_v8_opt_out() 
     let opted_out = decode_settings_json(explicit_v8_off).expect("decode v8 opt-out");
     assert!(!opted_out.preferences.files.intercept_win_e);
 }
+
+#[test]
+fn nano_window_open_behavior_defaults_to_prefer_existing_and_roundtrips() {
+    use super::NanoWindowOpenBehavior;
+
+    let defaults = ShellSettings::default();
+    assert_eq!(
+        defaults.preferences.nano_window_open_behavior,
+        NanoWindowOpenBehavior::PreferExisting
+    );
+    assert_eq!(NanoWindowOpenBehavior::NewWindow.to_choice_index(), 0);
+    assert_eq!(NanoWindowOpenBehavior::PreferExisting.to_choice_index(), 1);
+    assert_eq!(
+        NanoWindowOpenBehavior::from_choice_index(0),
+        NanoWindowOpenBehavior::NewWindow
+    );
+    assert_eq!(
+        NanoWindowOpenBehavior::from_choice_index(1),
+        NanoWindowOpenBehavior::PreferExisting
+    );
+
+    // Legacy JSON without `nano_window_open_behavior` defaults to PreferExisting.
+    let legacy = decode_settings_json(r#"{"schema_version":8,"preferences":{}}"#)
+        .expect("decode legacy without nano_window_open_behavior");
+    assert_eq!(
+        legacy.preferences.nano_window_open_behavior,
+        NanoWindowOpenBehavior::PreferExisting
+    );
+
+    // Explicit `new_window` persists cleanly through encode/decode.
+    let mut cfg = ShellSettings::default();
+    cfg.preferences.nano_window_open_behavior = NanoWindowOpenBehavior::NewWindow;
+    let encoded = encode_settings_json(&cfg);
+    let decoded = decode_settings_json(&encoded).expect("decode new_window");
+    assert_eq!(
+        decoded.preferences.nano_window_open_behavior,
+        NanoWindowOpenBehavior::NewWindow
+    );
+}

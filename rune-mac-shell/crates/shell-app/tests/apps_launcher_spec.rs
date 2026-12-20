@@ -369,8 +369,8 @@ fn apps_launcher_four_source_catalog_search_and_high_dpi_icon_hydration() {
     assert!(!desktop_titles.contains(&"微信"));
     assert!(!desktop_titles.contains(&"ChatApp"));
 
-    // Verify source == 0 (Same as Dock) follows PinStore pins, skips `rune:` virtual pins,
-    // while `full_app_catalog()` remains decoupled and still returns the full catalog.
+    // Verify legacy `source == 0` stays decoupled from Dock pins and returns the full installed
+    // application catalog (Dock holds frequent pins; Launchpad & Start Menu expose all apps).
     {
         let mut pins = rt.pin_store.lock().unwrap();
         pins.pin_app(shell_win32::PinnedShortcut {
@@ -396,9 +396,14 @@ fn apps_launcher_four_source_catalog_search_and_high_dpi_icon_hydration() {
         cfg.preferences.source = 0;
         store.update(cfg).unwrap();
     }
-    let dock_only = filter_apps_for_launcher(&rt, &[], "", AppsLauncherCategory::All, true);
-    assert_eq!(dock_only.len(), 1);
-    assert_eq!(dock_only[0].title, "微信");
+    let migrated_all = filter_apps_for_launcher(&rt, &[], "", AppsLauncherCategory::All, true);
+    assert_eq!(migrated_all.len(), 5);
+    assert!(
+        migrated_all.iter().any(|e| e.title == "微信")
+            && migrated_all.iter().any(|e| e.title == "Dota 2")
+            && migrated_all.iter().any(|e| e.title == "PortableTool"),
+        "legacy source == 0 must migrate to full catalog rather than mirroring Dock pins"
+    );
     assert!(
         rt.full_app_catalog().len() >= 5,
         "full_app_catalog must stay decoupled from preferences.source == 0"

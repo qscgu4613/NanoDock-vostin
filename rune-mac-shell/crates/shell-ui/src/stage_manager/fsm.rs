@@ -8,9 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 pub use super::fsm_types::{
     MonitorStageLayoutHint, MonitorWorkspace, STAGE_DESKTOP_REVEAL_MAX_MOVE_PX,
-    STAGE_DOCK_SNAP_BAND_DIP, STAGE_DRAG_OUT_MERGE_DIP, STAGE_FLIGHT_LANDING_GUARD_MS,
-    STAGE_FLIGHT_START_GUARD_MS, STAGE_SELF_MUTATION_GUARD_MS, STAGE_SIDEBAR_MAX_VISIBLE_GROUPS,
-    StageEffect, StageGroup, StageId, StageManagerConfig, StageMoveContext, StageWindowRecord,
+    STAGE_DOCK_SNAP_BAND_DIP, STAGE_DRAG_OUT_MERGE_DIP, STAGE_FLIGHT_INTERRUPT_GUARD_MS,
+    STAGE_FLIGHT_LANDING_GUARD_MS, STAGE_FLIGHT_START_GUARD_MS, STAGE_SELF_MUTATION_GUARD_MS,
+    STAGE_SIDEBAR_MAX_VISIBLE_GROUPS, StageEffect, StageGroup, StageId, StageManagerConfig,
+    StageMoveContext, StageWindowRecord,
 };
 
 /// Multi-monitor Stage Manager grouping & transition engine.
@@ -128,7 +129,7 @@ impl StageManagerEngine {
                         }
                     });
                 if let Some((sid, slot)) = reveal_sid {
-                    effects.extend(self.switch_monitor_to_stage(mon, sid, slot, true));
+                    effects.extend(self.switch_monitor_to_stage(mon, sid, slot, false));
                 }
             }
         }
@@ -175,8 +176,157 @@ impl StageManagerEngine {
         self.self_mutations.get(&hwnd).is_some_and(|&exp| exp > now_ms)
     }
 
-    /// Ensures workspace for `device` exists and updates any tracked window records.
+    /// Batch-initializes Stage Manager workspaces from a Win32 Z-ordered snapshot
+    /// (`frontmost` first) with zero cascading switch storms:
+    /// - Keeps the group owning `foreground_hwnd` (if managed on its monitor) as `active_stage`;
+    /// - On monitors without `foreground_hwnd`, keeps the frontmost (top-of-Z-order) group active;
+    /// - Populates `sidebar_lru` strictly in front-to-back Z-order (most recent at slot 0).
+    pub fn seed_initial_windows(
+        &mut self,
+        z_ordered_front_to_back: Vec<StageWindowRecord>,
+        foreground_hwnd: Option<isize>,
+    ) {
+        let mut seen_hwnds: HashSet<isize> = HashSet::with_capacity(z_ordered_front_to_back.len());
+        let mut per_monitor: HashMap<String, Vec<StageWindowRecord>> = HashMap::new();
+        for rec in z_ordered_front_to_back {
+            if rec.hwnd == 0 || !seen_hwnds.insert(rec.hwnd) {
+                continue;
+            }
+            per_monitor
+                .entry(rec.monitor_device.clone())
+                .or_default()
+                .push(rec);
+        }
+
+        // Preserve any already-tracked metadata (`origin_stage_id` / `pre_drag_rect_dip` / popups)
+        // when re-seeding across display topology changes, and prune vanished HWNDs.
+        let prev_windows = std::mem::take(&mut self.windows);
+        self.workspaces.clear();
+
+        let group_same_app = self.config.group_same_app_windows_together;
+        for (device, records) in per_monitor {
+            let mut ws = MonitorWorkspace::new(device.clone());
+            // Track ordered group IDs in front-to-back Z-order.
+            let mut ordered_group_ids: Vec<StageId> = Vec::new();
+            let mut app_to_gid: HashMap<String, StageId> = HashMap::new();
+
+            for mut rec in records {
+                let hwnd = rec.hwnd;
+                if let Some(prev) = prev_windows.get(&hwnd) {
+                    if prev.monitor_device == device {
+                        rec.origin_stage_id = prev.origin_stage_id;
+                    }
+                    if rec.pre_drag_rect_dip.is_none() {
+                        rec.pre_drag_rect_dip = prev.pre_drag_rect_dip;
+                    }
+                    for &p in &prev.owned_popups {
+                        if p != 0 && !rec.owned_popups.contains(&p) {
+                            rec.owned_popups.push(p);
+                        }
+                    }
+                    if rec.is_minimized
+                        && prev.desktop_rect_dip.width() >= 32.0
+                        && prev.desktop_rect_dip.height() >= 32.0
+                    {
+                        rec.desktop_rect_dip = prev.desktop_rect_dip;
+                    }
+                }
+                let app_key = rec.app_key.clone();
+                self.windows.insert(hwnd, rec);
+
+                let gid = if group_same_app && !app_key.is_empty() {
+                    if let Some(&existing) = app_to_gid.get(&app_key) {
+                        existing
+                    } else {
+                        let new_id = self.alloc_stage_id();
+                        app_to_gid.insert(app_key.clone(), new_id);
+                        ordered_group_ids.push(new_id);
+                        ws.groups.insert(
+                            new_id,
+                            StageGroup {
+                                id: new_id,
+                                app_keys: vec![app_key],
+                                windows: Vec::new(),
+                            },
+                        );
+                        new_id
+                    }
+                } else {
+                    let new_id = self.alloc_stage_id();
+                    ordered_group_ids.push(new_id);
+                    ws.groups.insert(
+                        new_id,
+                        StageGroup {
+                            id: new_id,
+                            app_keys: if app_key.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![app_key]
+                            },
+                            windows: Vec::new(),
+                        },
+                    );
+                    new_id
+                };
+                // `records` is front-to-back, while `StageGroup::windows` is back-to-front (`last()` = frontmost).
+                if let Some(g) = ws.groups.get_mut(&gid)
+                    && !g.contains_hwnd(hwnd)
+                {
+                    g.windows.insert(0, hwnd);
+                }
+            }
+
+            // Pick active stage: prefer group containing `foreground_hwnd` on this monitor;
+            // otherwise pick the frontmost (top of Z-order) non-minimized group.
+            let fg_gid = foreground_hwnd.and_then(|fg| {
+                ordered_group_ids.iter().copied().find(|gid| {
+                    ws.groups.get(gid).is_some_and(|g| g.contains_hwnd(fg))
+                })
+            });
+            let active_gid = fg_gid.or_else(|| {
+                ordered_group_ids.iter().copied().find(|gid| {
+                    ws.groups.get(gid).is_some_and(|g| {
+                        g.windows
+                            .iter()
+                            .any(|h| self.windows.get(h).is_some_and(|r| !r.is_minimized))
+                    })
+                })
+            });
+
+            if let (Some(aid), Some(fg)) = (active_gid, foreground_hwnd)
+                && let Some(g) = ws.groups.get_mut(&aid)
+                && g.contains_hwnd(fg)
+            {
+                g.windows.retain(|&h| h != fg);
+                g.windows.push(fg);
+            }
+            ws.active_stage = active_gid;
+            for gid in ordered_group_ids {
+                if Some(gid) != active_gid {
+                    ws.sidebar_lru.push_back(gid);
+                }
+            }
+            self.workspaces.insert(device.clone(), ws);
+            self.enforce_disjoint_stage_invariant(&device);
+        }
+    }
+
+    /// Ensures workspace for `device` exists and updates any tracked window records, assuming
+    /// newly created windows are foreground-activated (convenience wrapper over [`Self::upsert_window_with_focus`]).
     pub fn upsert_window(&mut self, rec: StageWindowRecord) -> Vec<StageEffect> {
+        self.upsert_window_with_focus(rec, true)
+    }
+
+    /// Ensures workspace for `device` exists and updates any tracked window records.
+    ///
+    /// When `is_foreground` is `false` (e.g. a background `SW_SHOWNOACTIVATE` popup or updater
+    /// while the user is working in another active stage), the new window is tucked cleanly into
+    /// the sidebar without evicting the user's current `active_stage`.
+    pub fn upsert_window_with_focus(
+        &mut self,
+        rec: StageWindowRecord,
+        is_foreground: bool,
+    ) -> Vec<StageEffect> {
         let hwnd = rec.hwnd;
         let device = rec.monitor_device.clone();
         let app_key = rec.app_key.clone();
@@ -255,6 +405,17 @@ impl StageManagerEngine {
             {
                 g.windows.push(hwnd);
             }
+            if !is_foreground && ws.active_stage.is_some() {
+                self.enforce_disjoint_stage_invariant(&device);
+                let full = self.expand_with_popups(&[hwnd]);
+                return vec![
+                    StageEffect::MarkSelfMutation(full.clone()),
+                    StageEffect::CloakWindowGroup {
+                        monitor: device,
+                        hwnds: full,
+                    },
+                ];
+            }
             return self.switch_monitor_to_stage_immediate_incoming(&device, existing_sid, hwnd);
         }
 
@@ -278,8 +439,6 @@ impl StageManagerEngine {
             return effects;
         }
 
-        // Open as a new foreground stage immediately (zero black proxy card over newly launched B)
-        // while smoothly flying the previous active stage A back to sidebar slot 0.
         let sid = self.alloc_stage_id();
         let Some(ws) = self.workspaces.get_mut(&device) else {
             return effects;
@@ -292,6 +451,21 @@ impl StageManagerEngine {
                 windows: vec![hwnd],
             },
         );
+        if !is_foreground {
+            ws.push_sidebar_front(sid);
+            ws.clamp_scroll_offset();
+            self.enforce_disjoint_stage_invariant(&device);
+            let full = self.expand_with_popups(&[hwnd]);
+            return vec![
+                StageEffect::MarkSelfMutation(full.clone()),
+                StageEffect::CloakWindowGroup {
+                    monitor: device,
+                    hwnds: full,
+                },
+            ];
+        }
+        // Open as a new foreground stage immediately (zero black proxy card over newly launched B)
+        // while smoothly flying the previous active stage A back to sidebar slot 0.
         self.switch_monitor_to_stage_immediate_incoming(&device, sid, hwnd)
     }
 
@@ -350,17 +524,28 @@ impl StageManagerEngine {
             if was_active && ws.active_stage.is_none()
                 && let Some(next_id) = ws.sidebar_lru.pop_front()
             {
-                return self.switch_monitor_to_stage(&rec.monitor_device, next_id, None, true);
+                return self.switch_monitor_to_stage(&rec.monitor_device, next_id, Some(0), false);
             }
         }
         Vec::new()
     }
 
     /// Handles external foreground activation (`Alt+Tab`, taskbar/launcher wake, etc.) with
-    /// `self_mutation`, `STAGE_FLIGHT_START_GUARD_MS` transition timeout self-healing, and
-    /// multi-window active stage focus cohesion (clicking between sibling active-stage windows never
-    /// kicks any companion out).
+    /// `self_mutation`, interruptible transition handling, and multi-window active stage cohesion.
     pub fn on_external_foreground(&mut self, hwnd: isize, now_ms: u64) -> Vec<StageEffect> {
+        self.on_external_foreground_with_cloak_hint(hwnd, now_ms, true)
+    }
+
+    /// Variant of [`Self::on_external_foreground`] informed whether `hwnd` is currently cloaked by
+    /// Stage Manager: uncloaked external windows interrupt ongoing flights immediately, while
+    /// still-cloaked windows observe a tight `120 ms` (`STAGE_FLIGHT_INTERRUPT_GUARD_MS`) OS
+    /// focus-bounce guard before interrupting cleanly.
+    pub fn on_external_foreground_with_cloak_hint(
+        &mut self,
+        hwnd: isize,
+        now_ms: u64,
+        is_cloaked_by_stage: bool,
+    ) -> Vec<StageEffect> {
         if !self.config.enabled || self.is_self_mutated(hwnd, now_ms) {
             return Vec::new();
         }
@@ -374,9 +559,13 @@ impl StageManagerEngine {
             return Vec::new();
         }
         if ws.transition_in_progress {
-            if ws.transition_started_ms == 0 {
+            if !is_cloaked_by_stage {
+                ws.transition_in_progress = false;
+                ws.transition_started_ms = 0;
+            } else if ws.transition_started_ms == 0 {
                 ws.transition_started_ms = now_ms;
-            } else if now_ms.saturating_sub(ws.transition_started_ms) >= STAGE_FLIGHT_START_GUARD_MS
+            } else if now_ms.saturating_sub(ws.transition_started_ms)
+                >= STAGE_FLIGHT_INTERRUPT_GUARD_MS
             {
                 ws.transition_in_progress = false;
                 ws.transition_started_ms = 0;
@@ -469,8 +658,8 @@ impl StageManagerEngine {
     }
 
     /// Handles clicking sidebar slot `slot_idx` on `monitor`:
-    /// - Normal click: **In-Place Slot Swap** (outgoing `active_stage` takes the exact vacated
-    ///   `slot_idx` position so sibling slots stay rock-steady).
+    /// - Normal click: macOS strict **MRU push-to-top** (outgoing `active_stage` moves to slot 0,
+    ///   matching Alt+Tab and Dock switching).
     /// - `Shift + Click`: merges that sidebar group directly into `active_stage`.
     pub fn click_sidebar_slot(
         &mut self,
@@ -491,7 +680,7 @@ impl StageManagerEngine {
         if shift_held {
             return self.merge_stage_into_active(monitor, target_sid);
         }
-        self.switch_monitor_to_stage(monitor, target_sid, Some(lru_idx), true)
+        self.switch_monitor_to_stage(monitor, target_sid, Some(lru_idx), false)
     }
 
     /// Handles dragging a sidebar slot outward toward the desktop (`drag_dist_dip > 48.0`):

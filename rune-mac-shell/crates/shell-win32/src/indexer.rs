@@ -11,8 +11,10 @@ mod ranking;
 mod roots;
 mod scanner;
 mod spotlight_indexer;
+mod system_tools;
 #[cfg(test)]
 mod tests;
+mod win_settings;
 
 pub use calculator::evaluate_calculator;
 pub use categories::{
@@ -37,6 +39,10 @@ pub(crate) use roots::resolve_known_folder_path;
 pub use roots::{AppScanRoot, DEFAULT_SPOTLIGHT_SCAN_DELAY_MS, ScanRootKind};
 pub use scanner::scan_app_roots;
 pub use spotlight_indexer::SpotlightIndexer;
+pub use system_tools::{builtin_system_tool_entries, merge_builtin_system_tools};
+pub use win_settings::{
+    CMD_WIN_RUN_PREFIX, CMD_WIN_SETTING_PREFIX, parse_direct_run_target, search_windows_settings,
+};
 
 #[cfg(test)]
 use std::path::{Path, PathBuf};

@@ -11,8 +11,7 @@ use shell_win32::dock_store::launchpad_layout::{
     FILE_NAME, Item, LauncherSortMode as StoreSortMode, Layout,
 };
 use shell_win32::{
-    AppCategory, MonitorMetrics, SpotlightEntry, SpotlightItemKind, file_added_timestamp_ms,
-    log_warn,
+    MonitorMetrics, SpotlightEntry, SpotlightItemKind, file_added_timestamp_ms, log_warn,
 };
 
 use super::controller::AppsLauncherController;
@@ -221,9 +220,9 @@ fn spawn_backfill_added_timestamps(
 
 pub(super) fn utilities_folder_name(locale: UiLocale) -> &'static str {
     match locale {
-        UiLocale::ZhCn => "实用程序与工具",
-        UiLocale::ZhTw | UiLocale::ZhHk => "實用程式與工具",
-        UiLocale::EnUs => "Utilities & Tools",
+        UiLocale::ZhCn => "系统工具",
+        UiLocale::ZhTw | UiLocale::ZhHk => "系統工具",
+        UiLocale::EnUs => "System Tools",
     }
 }
 
@@ -293,6 +292,11 @@ pub(super) fn load_layout_and_merge_catalog(
         }
         existing_ids.insert(custom.id.clone());
         existing_paths.insert(norm_path);
+        let category = shell_win32::classify_app_category(
+            Some(&custom.launch_path),
+            &custom.title,
+            custom.icon_path.as_deref(),
+        );
         catalog.push(SpotlightEntry {
             id: custom.id.clone(),
             title: custom.title.clone(),
@@ -302,7 +306,7 @@ pub(super) fn load_layout_and_merge_catalog(
                 .map(|p| p.display().to_string())
                 .unwrap_or_default(),
             kind: SpotlightItemKind::Application,
-            category: AppCategory::Utilities,
+            category,
             launch_path: Some(custom.launch_path.clone()),
             hwnd: None,
             command_id: None,
@@ -370,6 +374,14 @@ pub(super) fn prepare_tiles_and_handler(
 ) -> (Vec<Tile>, EditHandler, Layout) {
     let initial = layout.clone();
     let is_first_layout = layout.items().is_empty();
+    let prev_known_ids: HashSet<String> = layout
+        .items()
+        .iter()
+        .flat_map(|item| match item {
+            Item::App(id) => vec![id.clone()],
+            Item::Folder { apps, .. } => apps.clone(),
+        })
+        .collect();
     if complete {
         let util_ids = collect_utilities_and_tools_ids(catalog);
         if is_first_layout {
@@ -377,8 +389,22 @@ pub(super) fn prepare_tiles_and_handler(
         } else {
             layout.reconcile(apps.iter().map(|app| app.id.as_str()));
         }
+        let folder_label = utilities_folder_name(locale);
         if !layout.utilities_grouped() {
-            let _ = layout.group_utilities_and_tools(&util_ids, utilities_folder_name(locale));
+            let _ = layout.group_utilities_and_tools(&util_ids, folder_label);
+        } else {
+            let newly_added_utils: HashSet<&str> = util_ids
+                .iter()
+                .copied()
+                .filter(|id| !prev_known_ids.contains(*id))
+                .collect();
+            if !newly_added_utils.is_empty() {
+                let _ = layout.group_newly_added_utilities(
+                    &newly_added_utils,
+                    &util_ids,
+                    folder_label,
+                );
+            }
         }
         if initial != layout {
             save_layout_async(path.clone(), per_page, layout.clone());
@@ -419,10 +445,12 @@ pub(super) fn wire_refresh(
                 let style = GlobalSurfaceStyle::from_flags(
                     p.frosted,
                     settings.glass_style == GlassStyle::Tinted,
-                    p.blur,
+                    p.effective_dock_blur(),
                 );
                 (p, style, settings.icon_tiles)
             };
+            ctrl.surface_style = surface_style;
+            ctrl.fullscreen_blur_percent = prefs.blur;
             let _ = ui
                 .icon_store
                 .set_launcher_tile_style(icon_tiles, prefs.dark_tiles);

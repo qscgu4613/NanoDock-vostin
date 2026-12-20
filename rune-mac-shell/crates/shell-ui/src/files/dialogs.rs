@@ -5,7 +5,7 @@ use macos_kit::MacTheme;
 use macos_kit::controls::{ButtonRole, CheckState, MacButton, MacCheckbox};
 use macos_kit::icons::MacIcon;
 use macos_kit::overlays::{AlertAction, AlertLayout, MacAlert, MacSheet};
-use rune::{El, TextEdit, TextStyle, Tx, col, row, spacer, text, text_input};
+use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, row, spacer, text, text_input};
 
 use crate::colors::FilesColors;
 use crate::i18n::files::{FilesStrings, files_strings};
@@ -328,7 +328,49 @@ fn build_batch_rename_sheet(
         .h_full()
         .fill(colors.modal_scrim)
         .center()
-        .child(sheet)
+        .hit()
+        .no_window_drag()
+        .on_background_press(|st: &mut NanoFilesState, tx: &mut Tx| {
+            st.dialog = FilesDialogState::None;
+            st.dispatch(FilesAction::CancelDialog);
+            tx.focus("nanofiles-root", false);
+        })
+        .child(
+            col()
+                .hit()
+                .no_window_drag()
+                .on_background_press(|_: &mut NanoFilesState| {})
+                .child(sheet),
+        )
+}
+
+fn submit_rename_or_new_folder(st: &mut NanoFilesState, pane: usize, tx: Option<&mut Tx>) {
+    let name = st.new_folder_edit.text.trim().to_owned();
+    if let FilesDialogState::Rename { pane, path } = &st.dialog {
+        if !name.is_empty() {
+            let orig = path.rsplit(['\\', '/']).next().unwrap_or_default();
+            if name != orig {
+                st.dispatch(FilesAction::CommitInlineRename(*pane, path.clone(), name));
+            } else {
+                st.dispatch(FilesAction::CancelDialog);
+            }
+            st.dialog = FilesDialogState::None;
+            if let Some(tx) = tx {
+                tx.focus("nanofiles-root", false);
+            }
+        }
+        return;
+    }
+    let final_name = if name.is_empty() {
+        files_strings(st.locale).dlg_new_folder_placeholder.to_owned()
+    } else {
+        name
+    };
+    st.dialog = FilesDialogState::None;
+    st.dispatch(FilesAction::SubmitNewFolder(pane, final_name));
+    if let Some(tx) = tx {
+        tx.focus("nanofiles-root", false);
+    }
 }
 
 fn build_new_folder_sheet(
@@ -360,33 +402,63 @@ fn build_new_folder_sheet(
                 .role(ButtonRole::Prominent)
                 .default_button(true)
                 .on_press(move |st: &mut NanoFilesState| {
-                    let name = st.new_folder_edit.text.trim().to_owned();
-                    if let FilesDialogState::Rename { pane, path } = &st.dialog {
-                        if !name.is_empty() {
-                            st.dispatch(FilesAction::CommitInlineRename(*pane, path.clone(), name));
-                            st.dialog = FilesDialogState::None;
-                        }
-                        return;
-                    }
-                    let final_name = if name.is_empty() {
-                        files_strings(st.locale).dlg_new_folder_placeholder.to_owned()
-                    } else {
-                        name
-                    };
-                    st.dialog = FilesDialogState::None;
-                    st.dispatch(FilesAction::SubmitNewFolder(pane, final_name));
+                    submit_rename_or_new_folder(st, pane, None);
                 })
                 .build(theme),
         );
 
-    let body = col().w_full().px(20.0).child(sheet_field_row(
-        "nf-name",
-        s.col_name,
-        &state.new_folder_edit,
-        |st| &mut st.new_folder_edit,
-        theme,
-        colors,
-    ));
+    let palette = theme.palette();
+    let body = col().w_full().px(20.0).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(
+                text(s.col_name)
+                    .w(74.0)
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(palette.label_secondary),
+            )
+            .child(
+                row()
+                    .grow(1.0)
+                    .shrink()
+                    .h(26.0)
+                    .px(8.0)
+                    .radius(6.0)
+                    .center_y()
+                    .fill(colors.input_well_bg)
+                    .border(1.0, colors.input_well_border)
+                    .on_mount(|_st: &mut NanoFilesState, tx: &mut Tx| {
+                        tx.focus("nf-name", false);
+                    })
+                    .child(
+                        text_input(&state.new_folder_edit, TextStyle::new(12.5, 430.0))
+                            .key("nf-name")
+                            .label(s.col_name)
+                            .single_line()
+                            .select_all_on_focus(false)
+                            .grow(1.0)
+                            .shrink()
+                            .color(palette.label_primary)
+                            .on_edit(|st: &mut NanoFilesState| &mut st.new_folder_edit)
+                            .on_input_change(|_: &mut NanoFilesState, _tx: &mut Tx| {})
+                            .on_submit(move |st: &mut NanoFilesState, tx: &mut Tx| {
+                                submit_rename_or_new_folder(st, pane, Some(tx));
+                            })
+                            .on_input_key(|st: &mut NanoFilesState, ev: &KeyEvent, tx: &mut Tx| {
+                                if ev.key == Key::Escape {
+                                    st.dialog = FilesDialogState::None;
+                                    st.dispatch(FilesAction::CancelDialog);
+                                    tx.focus("nanofiles-root", false);
+                                    true
+                                } else {
+                                    false
+                                }
+                            }),
+                    ),
+            ),
+    );
 
     let sheet = MacSheet::new()
         .key("nanofiles-new-folder-sheet")
@@ -402,7 +474,20 @@ fn build_new_folder_sheet(
         .h_full()
         .fill(colors.modal_scrim)
         .center()
-        .child(sheet)
+        .hit()
+        .no_window_drag()
+        .on_background_press(|st: &mut NanoFilesState, tx: &mut Tx| {
+            st.dialog = FilesDialogState::None;
+            st.dispatch(FilesAction::CancelDialog);
+            tx.focus("nanofiles-root", false);
+        })
+        .child(
+            col()
+                .hit()
+                .no_window_drag()
+                .on_background_press(|_: &mut NanoFilesState| {})
+                .child(sheet),
+        )
 }
 
 fn build_add_sidebar_group_sheet(
@@ -472,7 +557,20 @@ fn build_add_sidebar_group_sheet(
         .h_full()
         .fill(colors.modal_scrim)
         .center()
-        .child(sheet)
+        .hit()
+        .no_window_drag()
+        .on_background_press(|st: &mut NanoFilesState, tx: &mut Tx| {
+            st.dialog = FilesDialogState::None;
+            st.dispatch(FilesAction::CancelDialog);
+            tx.focus("nanofiles-root", false);
+        })
+        .child(
+            col()
+                .hit()
+                .no_window_drag()
+                .on_background_press(|_: &mut NanoFilesState| {})
+                .child(sheet),
+        )
 }
 
 fn sheet_field_row(
@@ -513,7 +611,17 @@ fn sheet_field_row(
                         .shrink()
                         .color(palette.label_primary)
                         .on_edit(lens)
-                        .on_input_change(|_: &mut NanoFilesState, _tx: &mut Tx| {}),
+                        .on_input_change(|_: &mut NanoFilesState, _tx: &mut Tx| {})
+                        .on_input_key(|st: &mut NanoFilesState, ev: &KeyEvent, tx: &mut Tx| {
+                            if ev.key == Key::Escape {
+                                st.dialog = FilesDialogState::None;
+                                st.dispatch(FilesAction::CancelDialog);
+                                tx.focus("nanofiles-root", false);
+                                true
+                            } else {
+                                false
+                            }
+                        }),
                 ),
         )
 }

@@ -224,12 +224,13 @@ impl ClassicState {
             )
         };
         let folder_alpha = (progress * 1.45).clamp(0.0, 1.0);
-        // Hide desktop icons completely (`0.0`) once folder expands, restoring cleanly on shrink.
-        let grid_alpha = (1.0 - progress * 1.35).clamp(0.0, 1.0);
+        // Clear desktop icons early so their colors do not shift the expanding folder glass,
+        // and lock the backdrop veil to `folder_alpha` so there is no trailing color drift.
+        let grid_alpha = (1.0 - progress * 2.0).clamp(0.0, 1.0);
         self.folder_live_opacity.snap(folder_alpha);
         self.folder_live_scale.snap(scale);
         self.folder_live_offset.snap(offset);
-        self.folder_backdrop_live_opacity.snap(progress);
+        self.folder_backdrop_live_opacity.snap(folder_alpha);
         self.grid_live_opacity.snap(grid_alpha);
         self.grid_live_scale.snap(grid_scale);
     }
@@ -497,6 +498,40 @@ fn step_open_close_animation(
     (moved || completed_close, completed_close, report_progress, !s.open_anim.settled)
 }
 
+fn step_start_group_folder_animation(
+    s: &mut AppsLauncherState,
+    now: f64,
+    reduce_motion: bool,
+    tx: &mut Tx,
+) -> (bool, bool) {
+    if s.group_folder_anim.settled {
+        return (false, false);
+    }
+    let dt = s
+        .last_group_folder_poll_at
+        .map_or(1.0 / 120.0, |prev| (now - prev).clamp(1.0 / 240.0, 1.0 / 20.0) as f32);
+    let mut live_updated = false;
+    let mut rebuilt = false;
+    if s.group_folder_anim
+        .step_with_motion(SPRING_LAUNCHPAD_FOLDER, dt, reduce_motion)
+    {
+        s.group_folder_anim.pos = s.group_folder_anim.pos.clamp(0.0, 1.0);
+        s.sync_group_folder_live();
+        live_updated = true;
+    }
+    if s.group_folder_anim.settled && s.expanded_category_group.is_none() {
+        s.closing_category_group = None;
+        rebuilt = true;
+    }
+    if !s.group_folder_anim.settled {
+        s.last_group_folder_poll_at = Some(now);
+        tx.wake_after(Duration::ZERO);
+    } else {
+        s.last_group_folder_poll_at = None;
+    }
+    (rebuilt, live_updated)
+}
+
 /// Frame poll hook driving Launchpad open/close spring animations, 450ms long-press edit mode,
 /// edge-hold page flipping, smooth desktop & folder scroll momentum physics, and folder
 /// expand/shrink springs — with strictly zero idle wakeups.
@@ -621,6 +656,10 @@ pub fn launcher_poll(s: &mut AppsLauncherState, now: f64, tx: &mut Tx) -> bool {
         } else {
             c.last_poll_at = None;
         }
+    } else {
+        let (gf_reb, gf_live) = step_start_group_folder_animation(s, now, reduce_motion, tx);
+        rebuilt |= gf_reb;
+        live_updated |= gf_live;
     }
 
     if let Some(next_page) = flip_to {

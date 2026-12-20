@@ -647,10 +647,14 @@ fn titlebar_drag_locks_move_intent_against_aero_snap_resize_and_merges_slot1() {
 
 #[test]
 fn dock_delegation_prevents_genie_and_blocks_minus32000_drift_to_left_monitor() {
-    // 1) Dock click on active foreground window delegates to StageManager (0 Genie launches).
+    // 1) Dock click on active foreground window delegates to StageManager (macOS cycle/promote, 0 Genie, no destructive empty stash).
     assert_eq!(
         decide_stage_dock_click_route(true, false, true, false, true),
-        StageDockRoute::StageStashActiveApp
+        StageDockRoute::StageActivateOrPull { alt_held: false }
+    );
+    assert_eq!(
+        decide_stage_dock_click_route(true, false, true, true, true),
+        StageDockRoute::StageActivateOrPull { alt_held: false }
     );
     assert_eq!(
         decide_stage_dock_click_route(true, false, false, true, false),
@@ -855,6 +859,38 @@ fn drag_freeze_center_screen_500_moves_zero_side_effects_and_single_post_drop_do
     );
     assert_eq!(resize_sess.on_cursor_sample((80, 400)), DragFreezeSampleOutcome::NoOp);
     assert_eq!(resize_sess.redraw_requests, 0);
+
+    // #5 Occluded/hidden sidebar or empty left-edge space (not hovering a slot) must NEVER hijack drags!
+    let dz_occ = precompute_monitor_drop_zone(
+        "MON1".into(),
+        (0, 0, 2560, 1440),
+        (0, 34, 2560, 1344),
+        SidebarEdge::Left,
+        1.0,
+        vec![(16, 200, 166, 320)],
+    );
+    let mut occ_sess = DragFreezeSession::new(
+        0x5052,
+        "MON1".into(),
+        (600, 180, 1800, 960),
+        DragIntent::TitlebarMove,
+        vec![dz_occ.clone()],
+        HashMap::from([("MON1".into(), true)]),
+    );
+    assert_eq!(occ_sess.on_cursor_sample((80, 260)), DragFreezeSampleOutcome::NoOp);
+    assert_eq!(occ_sess.redraw_requests, 0);
+
+    let mut vis_empty_sess = DragFreezeSession::new(
+        0x5053,
+        "MON1".into(),
+        (600, 180, 1800, 960),
+        DragIntent::TitlebarMove,
+        vec![dz_occ],
+        HashMap::from([("MON1".into(), false)]),
+    );
+    // Point (20, 900) is near left edge (e.g. Windows Snap Left) outside slot [200..320] -> NoOp!
+    assert_eq!(vis_empty_sess.on_cursor_sample((20, 900)), DragFreezeSampleOutcome::NoOp);
+    assert!(!vis_empty_sess.in_snap_band);
 }
 
 #[test]

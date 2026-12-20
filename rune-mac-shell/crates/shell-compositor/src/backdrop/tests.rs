@@ -2,6 +2,17 @@ use super::*;
 use windows_core::w;
 
 #[test]
+fn dock_liquid_glass_style_matches_dock_sigma_and_saturation() {
+    let style = BackdropStyle::dock_liquid_glass(24);
+    assert!((style.blur_sigma - 4.8).abs() < 1e-4);
+    assert!((style.saturation - 1.08).abs() < 1e-4);
+    assert!(style.use_effect_brush);
+
+    let clamped = BackdropStyle::dock_liquid_glass(250);
+    assert!((clamped.blur_sigma - 20.0).abs() < 1e-4);
+}
+
+#[test]
 fn backdrop_region_scales_and_clamps_corner_radius() {
     let region = BackdropRegion::new(200.0, 62.0, 560.0, 64.0, 16.0);
     let px = region.to_physical_px(1.5);

@@ -1,21 +1,31 @@
-//! UI-thread-owned, non-activating DWM preview behind the Dock thumbnails.
+//! UI-thread-owned, non-activating transparent DWM preview behind the Dock thumbnails.
 
 use std::cell::RefCell;
-use windows::Win32::Foundation::{COLORREF, HWND, RECT};
+use std::sync::Once;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
-    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
-    DwmUpdateThumbnailProperties,
+    DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE, DWMWA_BORDER_COLOR,
+    DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DwmExtendFrameIntoClientArea, DwmQueryThumbnailSourceSize, DwmRegisterThumbnail,
+    DwmSetWindowAttribute, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    BLACK_BRUSH, BeginPaint, EndPaint, FillRect, GetMonitorInfoW, GetStockObject, HBRUSH, HDC,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, IsWindow, LWA_ALPHA, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
+    HTTRANSPARENT, IsWindow, RegisterClassExW, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_NCHITTEST, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
+
+const PREVIEW_HOST_CLASS: PCWSTR = w!("NanoDockWindowPreviewHost");
+static PREVIEW_CLASS_REG: Once = Once::new();
 
 thread_local! {
     static PREVIEW: RefCell<Option<Preview>> = const { RefCell::new(None) };
@@ -40,6 +50,53 @@ impl Drop for Preview {
     }
 }
 
+unsafe extern "system" fn preview_host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_ERASEBKGND => unsafe {
+            let hdc = HDC(wparam.0 as *mut _);
+            let mut rc = RECT::default();
+            if GetClientRect(hwnd, &mut rc).is_ok() {
+                let brush = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+                let _ = FillRect(hdc, &rc, brush);
+            }
+            LRESULT(1)
+        },
+        WM_PAINT => unsafe {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            if !hdc.0.is_null() {
+                let brush = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+                let _ = FillRect(hdc, &ps.rcPaint, brush);
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        },
+        _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+fn ensure_preview_host_class_registered() {
+    PREVIEW_CLASS_REG.call_once(|| unsafe {
+        let hinstance = GetModuleHandleW(None).unwrap_or_default().into();
+        let wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(preview_host_wnd_proc),
+            hInstance: hinstance,
+            hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
+            lpszClassName: PREVIEW_HOST_CLASS,
+            ..Default::default()
+        };
+        let _ = RegisterClassExW(&wc);
+    });
+}
+
 fn preview_bounds(work: RECT, source_width: i32, source_height: i32) -> Option<RECT> {
     let width = work.right - work.left;
     let height = work.bottom - work.top;
@@ -58,10 +115,17 @@ fn preview_bounds(work: RECT, source_width: i32, source_height: i32) -> Option<R
 
 impl Preview {
     fn create_hidden_host(x: i32, y: i32) -> Option<Self> {
+        ensure_preview_host_class_registered();
         unsafe {
+            let hinstance = GetModuleHandleW(None).ok().map(Into::into);
+            // Host the DWM thumbnail on a click-through, non-layered popup with a full-sheet
+            // transparent DWM glass frame (`BLACK_BRUSH` + `DwmExtendFrameIntoClientArea(-1)`).
+            // Unlike `"STATIC"` (`COLOR_BTNFACE` `#F0F0F0` + `LWA_ALPHA(255)`), alpha=0 pixels
+            // around rounded NanoDock windows and DWM shadows stay 100% transparent with no white
+            // box or corner artifacts.
             let window = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_LAYERED,
-                w!("STATIC"),
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT,
+                PREVIEW_HOST_CLASS,
                 None,
                 WS_POPUP,
                 x,
@@ -70,16 +134,35 @@ impl Preview {
                 1,
                 None,
                 None,
-                None,
+                hinstance,
                 None,
             )
             .ok()?;
-            let preview = Self {
+            let margins = MARGINS {
+                cxLeftWidth: -1,
+                cxRightWidth: -1,
+                cyTopHeight: -1,
+                cyBottomHeight: -1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(window, &margins);
+            let corner = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                (&raw const corner).cast(),
+                size_of_val(&corner) as u32,
+            );
+            let no_border = DWMWA_COLOR_NONE;
+            let _ = DwmSetWindowAttribute(
+                window,
+                DWMWA_BORDER_COLOR,
+                (&raw const no_border).cast(),
+                size_of_val(&no_border) as u32,
+            );
+            Some(Self {
                 window,
                 thumbnail: 0,
-            };
-            SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA).ok()?;
-            Some(preview)
+            })
         }
     }
 

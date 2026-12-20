@@ -24,8 +24,8 @@ use super::super::enumerate::{
 };
 use super::super::popup_guard::{
     collect_tray_entry_tree_pids, enumerate_live_tray_popups_filtered, force_grant_tray_foreground,
-    is_tray_menu_hwnd_app_managed, monitor_handle_for_point, monitor_handle_for_rect,
-    query_monitor_work_area_for_rect, set_window_pos_topmost_with_foreground_rights,
+    monitor_handle_for_point, monitor_handle_for_rect, query_monitor_work_area_for_rect,
+    set_window_pos_topmost_with_foreground_rights, should_yield_tray_menu_hwnd,
     snapshot_tray_visible_hwnds_with_pids,
 };
 use super::super::types::{
@@ -151,7 +151,7 @@ pub(super) fn relocate_bottom_uia_popups_to_menubar(
     let popups =
         enumerate_live_tray_popups_filtered(tree_pids, include_win32_menu, Some(baseline_visible));
     for p in popups {
-        if is_tray_menu_hwnd_app_managed(p.hwnd) {
+        if should_yield_tray_menu_hwnd(p.hwnd, p.rect.top, bar_rc.top) {
             continue;
         }
         let popup_hmon = monitor_handle_for_point((

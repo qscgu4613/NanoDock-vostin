@@ -103,13 +103,19 @@ pub enum StageDockRoute {
 }
 
 /// Single authoritative routing policy for Dock clicks while Stage Manager is enabled.
+///
+/// Matches macOS Stage Manager Dock semantics:
+/// - `Alt + Click` pulls a running app's background group into `active_stage`;
+/// - Clicking an active app cycles to its next background window (One at a Time) or keeps it
+///   frontmost (never destructively stashing the active stage to an empty desktop);
+/// - Clicking a background app activates its most-recently-used sidebar group.
 #[inline]
 pub fn decide_stage_dock_click_route(
     stage_enabled: bool,
     alt_held: bool,
     is_in_active_stage: bool,
     is_in_background_sidebar: bool,
-    is_foreground_minimize_intent: bool,
+    _is_foreground_minimize_intent: bool,
 ) -> StageDockRoute {
     if !stage_enabled {
         return StageDockRoute::PassThroughToDock;
@@ -117,10 +123,7 @@ pub fn decide_stage_dock_click_route(
     if alt_held && (is_in_background_sidebar || is_in_active_stage) {
         return StageDockRoute::StageActivateOrPull { alt_held: true };
     }
-    if is_in_active_stage && is_foreground_minimize_intent {
-        return StageDockRoute::StageStashActiveApp;
-    }
-    if is_in_background_sidebar {
+    if is_in_active_stage || is_in_background_sidebar {
         return StageDockRoute::StageActivateOrPull { alt_held: false };
     }
     StageDockRoute::PassThroughToDock

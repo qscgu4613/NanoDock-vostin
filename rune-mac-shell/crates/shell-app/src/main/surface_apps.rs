@@ -606,8 +606,13 @@ fn build_menubar_app(
             menubar_view,
         )
     };
+    let bar_surface = rune::NativeSurface::new();
+    let mut bar_optics = macos_optical::OpticalCompositor::new();
+    if !is_headless {
+        bar_optics = bar_optics.with_lens_surface(bar_surface.clone());
+    }
     let mut menubar_app = App::new(menubar_spec)
-        .compositor(macos_optical::OpticalCompositor::new())
+        .compositor(bar_optics)
         .frame_latency(1)
         .init(move || initial_menubar_state)
         .on_window_geometry(|state, geom, _| {
@@ -668,6 +673,13 @@ fn build_menubar_app(
             .on_quit(on_primary_shell_window_quit);
     }
     let menubar_handle = menubar_app.handle();
+    if !is_headless && let Ok(mut host) = hosts.menubar_compositor.lock() {
+        let wake = menubar_handle.clone();
+        host.capture = crate::os_services::live_window_capture::dock::worker::BackdropCapture::start(
+            bar_surface,
+            move || wake.wake(),
+        );
+    }
     (menubar_app, menubar_handle, seeded_tray)
 }
 
@@ -850,6 +862,7 @@ fn bind_runtime_compositor_hooks(
         comp.bind_runtime(runtime);
     }
     let dock = Arc::downgrade(&hosts.dock_compositor);
+    let bar = Arc::downgrade(&hosts.menubar_compositor);
     let popovers = Arc::downgrade(&hosts.popover_controller);
     let launcher = Arc::downgrade(&hosts.apps_launcher_controller);
     let rt_weak = Arc::downgrade(runtime);
@@ -859,6 +872,11 @@ fn bind_runtime_compositor_hooks(
                 && let Ok(mut host) = host.lock()
             {
                 host.set_allow_screenshots(allow);
+            }
+            if let Some(bar) = bar.upgrade()
+                && let Ok(mut bar) = bar.lock()
+            {
+                bar.set_allow_screenshots(allow);
             }
             let rt_opt = rt_weak.upgrade();
             if let Some(pop) = popovers.upgrade()

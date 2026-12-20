@@ -32,6 +32,10 @@ pub(super) const FILES_SCENES: &[FilesSceneEntry] = &[
         state.open_toolbar_menu = Some(FilesToolbarMenu::SidebarMore);
     }),
     ("files-quicklook-dark", scene_files_quicklook_dark),
+    ("files-columns-light", |state| scene_files_columns_image(state, false, false)),
+    ("files-columns-dark", |state| scene_files_columns_image(state, true, false)),
+    ("files-columns-rt", |state| scene_files_columns_image(state, true, true)),
+    ("files-columns-text-dark", scene_files_columns_text_dark),
     ("files-multitab-dark", scene_files_multitab_dark),
     ("files-ux-light", |state| scene_ux_showcase(state, false, false)),
     ("files-ux-dark", |state| scene_ux_showcase(state, true, false)),
@@ -297,4 +301,58 @@ fn scene_delete_confirm_dark(state: &mut NanoFilesState) {
         permanent: true,
         dont_ask_again: true,
     };
+}
+
+fn scene_files_columns_image(state: &mut NanoFilesState, dark: bool, reduce: bool) {
+    *state = NanoFilesState::sample_state(dark, reduce, false);
+    state.view_mode = shell_ui::files::FilesViewMode::Columns;
+    let img_path = r"C:\Users\Alex\Downloads\wallpaper-tahoe-sunrise.png".to_owned();
+    let preview_px = build_procedural_gradient_pixels(640, 400);
+    if let Some(tab) = state.primary_pane.current_tab_mut() {
+        tab.column_levels.clear();
+        tab.entries.insert(
+            0,
+            FilesEntryItem {
+                id: "dl-photo".into(),
+                path: img_path.clone(),
+                name: "wallpaper-tahoe-sunrise.png".into(),
+                display_name: "wallpaper-tahoe-sunrise.png".into(),
+                kind_label: "PNG 图像".into(),
+                size_label: "2.4 MB".into(),
+                modified_label: "2026/12/18 09:15".into(),
+                is_dir: false,
+                is_archive: false,
+                is_hidden: false,
+                icon_kind: FilesEntryIconKind::Image,
+                thumbnail: Some(preview_px.clone()),
+                depth: 0,
+                expanded: false,
+                has_children: false,
+            },
+        );
+        tab.selected_ids = vec!["dl-photo".into()];
+        tab.focused_index = Some(0);
+    }
+    state.inline_preview = Some((
+        img_path,
+        QuickLookPreviewKind::Image(Some(preview_px), 1920, 1200),
+    ));
+}
+
+fn scene_files_columns_text_dark(state: &mut NanoFilesState) {
+    *state = NanoFilesState::sample_state(true, false, false);
+    state.view_mode = shell_ui::files::FilesViewMode::Columns;
+    if let Some(tab) = state.primary_pane.current_tab_mut() {
+        tab.column_levels.clear();
+        tab.selected_ids = vec!["dl-yaml".into()];
+        tab.focused_index = Some(1);
+    }
+    state.inline_preview = Some((
+        r"C:\Users\Alex\Downloads\profile-config.yaml".into(),
+        QuickLookPreviewKind::Text {
+            content: "version: 2\nworkspace: NanoDock\nwindow_open_behavior: prefer_existing\nfiles:\n  view: columns\n  column_width: 380\n  inline_quick_look: true\n  folders_first: true\n  drop_shelf: enabled\n".into(),
+            language: "yaml".into(),
+            truncated: false,
+        },
+    ));
 }

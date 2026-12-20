@@ -213,7 +213,7 @@ impl StageManagerEngine {
                     .workspaces
                     .get(monitor)
                     .and_then(|ws| ws.sidebar_lru.iter().position(|&id| id == src_sid));
-                self.switch_monitor_to_stage(monitor, src_sid, lru_pos, true)
+                self.switch_monitor_to_stage(monitor, src_sid, lru_pos, false)
             };
             return (dead, eff);
         }
@@ -508,11 +508,51 @@ impl StageManagerEngine {
         src_slot: usize,
         single_hwnd: Option<isize>,
     ) -> Vec<StageEffect> {
+        self.drag_sidebar_window_out_to_desktop_at(monitor, src_slot, single_hwnd, None, None)
+    }
+
+    /// Pulls either a single child window (`Some(h)`) or a whole group (`None`) from sidebar to the
+    /// active desktop stage, optionally repositioning the incoming window(s) around `drop_pos_dip`
+    /// clamped inside `work_rect_dip` so dragged cards land where the user released them.
+    pub fn drag_sidebar_window_out_to_desktop_at(
+        &mut self,
+        monitor: &str,
+        src_slot: usize,
+        single_hwnd: Option<isize>,
+        drop_pos_dip: Option<(f32, f32)>,
+        work_rect_dip: Option<super::matrix3d::Rect2D>,
+    ) -> Vec<StageEffect> {
         if !self.config.enabled {
             return Vec::new();
         }
+        let Some(src_sid) = self
+            .workspaces
+            .get(monitor)
+            .and_then(|ws| ws.visible_sidebar_ids().get(src_slot).copied())
+        else {
+            return Vec::new();
+        };
+        let target_hwnds: Vec<isize> = match single_hwnd {
+            Some(h) => vec![h],
+            None => self
+                .workspaces
+                .get(monitor)
+                .and_then(|ws| ws.groups.get(&src_sid))
+                .map(|g| g.windows.clone())
+                .unwrap_or_default(),
+        };
+        let mut pre_effects = Vec::new();
+        if let (Some(drop_pt), Some(work_rect)) = (drop_pos_dip, work_rect_dip) {
+            pre_effects.extend(self.reposition_windows_for_desktop_drop(
+                &target_hwnds,
+                drop_pt,
+                work_rect,
+            ));
+        }
+
         let Some(single_h) = single_hwnd else {
-            return self.drag_sidebar_slot_out(monitor, src_slot, 999.0);
+            pre_effects.extend(self.drag_sidebar_slot_out(monitor, src_slot, 999.0));
+            return pre_effects;
         };
         let src_sid_and_len = self.workspaces.get(monitor).and_then(|ws| {
             let sid = *ws.visible_sidebar_ids().get(src_slot)?;
@@ -526,7 +566,8 @@ impl StageManagerEngine {
             return Vec::new();
         }
         if len <= 1 {
-            return self.drag_sidebar_slot_out(monitor, src_slot, 999.0);
+            pre_effects.extend(self.drag_sidebar_slot_out(monitor, src_slot, 999.0));
+            return pre_effects;
         }
         if let Some(ws) = self.workspaces.get_mut(monitor)
             && let Some(src_g) = ws.groups.get_mut(&src_sid)
@@ -534,7 +575,111 @@ impl StageManagerEngine {
             src_g.windows.retain(|&w| w != single_h);
         }
         self.refresh_group_app_keys(monitor, src_sid);
-        self.extract_single_merge_into_active(monitor, src_slot, single_h)
+        pre_effects.extend(self.extract_single_merge_into_active(monitor, src_slot, single_h));
+        pre_effects
+    }
+
+    fn reposition_windows_for_desktop_drop(
+        &mut self,
+        hwnds: &[isize],
+        drop_pos_dip: (f32, f32),
+        work_rect: super::matrix3d::Rect2D,
+    ) -> Vec<StageEffect> {
+        let Some(&lead_hwnd) = hwnds.last() else {
+            return Vec::new();
+        };
+        let Some(lead_rect) = self.windows.get(&lead_hwnd).map(|r| r.desktop_rect_dip) else {
+            return Vec::new();
+        };
+        let lead_w = lead_rect.width().max(120.0);
+        let lead_h = lead_rect.height().max(80.0);
+        let max_left = (work_rect.right - lead_w).max(work_rect.left);
+        let max_top = (work_rect.bottom - lead_h).max(work_rect.top);
+        let desired_left = (drop_pos_dip.0 - lead_w * 0.5).clamp(work_rect.left, max_left);
+        let desired_top = (drop_pos_dip.1 - lead_h * 0.5).clamp(work_rect.top, max_top);
+        let dx = desired_left - lead_rect.left;
+        let dy = desired_top - lead_rect.top;
+        if dx.abs() < 8.0 && dy.abs() < 8.0 {
+            return Vec::new();
+        }
+        let mut effects = Vec::with_capacity(hwnds.len());
+        for &h in hwnds {
+            if let Some(rec) = self.windows.get_mut(&h) {
+                let w = rec.desktop_rect_dip.width().max(120.0);
+                let h_dip = rec.desktop_rect_dip.height().max(80.0);
+                let mx_l = (work_rect.right - w).max(work_rect.left);
+                let mx_t = (work_rect.bottom - h_dip).max(work_rect.top);
+                let nl = (rec.desktop_rect_dip.left + dx).clamp(work_rect.left, mx_l);
+                let nt = (rec.desktop_rect_dip.top + dy).clamp(work_rect.top, mx_t);
+                let moved = super::matrix3d::Rect2D::from_xywh(nl, nt, w, h_dip);
+                rec.desktop_rect_dip = moved;
+                effects.push(StageEffect::RestorePreDragBounds {
+                    hwnd: h,
+                    rect_dip: moved,
+                });
+            }
+        }
+        effects
+    }
+
+    /// Dock click integration when Stage Manager is active:
+    /// - `Alt + Click` pulls a running app's background group into `active_stage`.
+    /// - Clicking a non-frontmost companion app inside a mixed `active_stage` promotes it frontmost.
+    /// - Clicking the already-frontmost active app cycles round-robin to its next background sidebar
+    ///   group (macOS "One at a Time" window cycling), or keeps it focused when no other group exists.
+    /// - Clicking a background app brings its most-recently-used sidebar group onto the stage.
+    pub(super) fn handle_dock_app_click_impl(
+        &mut self,
+        monitor: &str,
+        app_key: &str,
+        alt_held: bool,
+    ) -> Vec<StageEffect> {
+        if !self.config.enabled || app_key.is_empty() {
+            return Vec::new();
+        }
+        let bg_front = self.workspaces.get(monitor).and_then(|ws| {
+            ws.sidebar_lru.iter().enumerate().find_map(|(pos, &sid)| {
+                ws.groups
+                    .get(&sid)
+                    .is_some_and(|g| g.app_keys.iter().any(|k| k == app_key))
+                    .then_some((sid, pos))
+            })
+        });
+        if alt_held {
+            return match bg_front {
+                Some((sid, _)) => self.merge_stage_into_active(monitor, sid),
+                None => Vec::new(),
+            };
+        }
+        let active_is_frontmost_same_app = self.workspaces.get(monitor).is_some_and(|ws| {
+            ws.active_stage
+                .and_then(|aid| ws.groups.get(&aid))
+                .and_then(StageGroup::frontmost_hwnd)
+                .and_then(|h| self.windows.get(&h))
+                .is_some_and(|r| r.app_key == app_key)
+        });
+        if active_is_frontmost_same_app {
+            let bg_cycle = self.workspaces.get(monitor).and_then(|ws| {
+                ws.sidebar_lru.iter().enumerate().rev().find_map(|(pos, &sid)| {
+                    ws.groups
+                        .get(&sid)
+                        .is_some_and(|g| g.app_keys.iter().any(|k| k == app_key))
+                        .then_some((sid, pos))
+                })
+            });
+            if let Some((next_sid, slot)) = bg_cycle {
+                return self.switch_monitor_to_stage(monitor, next_sid, Some(slot), false);
+            }
+        }
+        if let Some(active_focus) = self.promote_active_stage_app_frontmost(monitor, app_key) {
+            return active_focus;
+        }
+        match bg_front {
+            Some((target_sid, slot)) => {
+                self.switch_monitor_to_stage(monitor, target_sid, Some(slot), false)
+            }
+            None => Vec::new(),
+        }
     }
 
     /// Promotes windows belonging to `app_key` inside `active_stage` to frontmost Z-order when

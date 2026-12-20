@@ -21,17 +21,18 @@ use shell_capture::{
     run_custom_send_command, save_image_to_file,
 };
 use shell_compositor::{
-    BackdropStyle, HostBackdropController, RectPx, configure_spotlight_window,
+    BackdropRegion, BackdropStyle, HostBackdropController, RectPx, configure_spotlight_window,
     show_spotlight_window,
 };
 use shell_ui::shot::{
     HISTORY_RAIL_RADIUS_DIP, HISTORY_RAIL_WIDTH_DIP, ShotHistoryCallbacks, ShotHistoryItemView,
     ShotHistoryState, shot_history_view,
 };
-use shell_ui::{DOCK_BOTTOM_MARGIN_DIP, MENUBAR_HEIGHT_DIP, UiLocale};
+use shell_ui::{DOCK_BOTTOM_MARGIN_DIP, GlobalSurfaceStyle, MENUBAR_HEIGHT_DIP, UiLocale};
 use shell_win32::{MonitorTopology, NanoShotPreferences, get_cursor_pos_px};
 
 use crate::app::bootstrap::extract_win32_hwnd;
+use crate::os_services::live_window_capture::dock::worker::BackdropCapture;
 use crate::os_services::thread_pool::submit_mta;
 use crate::state::ShellRuntime;
 
@@ -69,7 +70,74 @@ struct OpenHistoryWindow {
     window_handle: Option<WindowHandle>,
     app_handle: AppHandle<ShotHistoryState>,
     backdrop: Option<HostBackdropController>,
+    capture: Option<BackdropCapture>,
+    origin_px: (i32, i32),
+    size_px: (u32, u32),
     size_dip: (f32, f32),
+    dpi_scale: f32,
+}
+
+fn current_history_surface_style(runtime: &ShellRuntime) -> (GlobalSurfaceStyle, bool) {
+    let store = runtime
+        .settings_store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let s = store.settings();
+    let style = GlobalSurfaceStyle::from_flags(
+        s.preferences.frosted,
+        s.glass_style == shell_win32::dock_store::GlassStyle::Tinted,
+        s.preferences.effective_dock_blur(),
+    );
+    (style, s.dock_allow_screenshots)
+}
+
+fn sync_open_window_backdrop_and_capture(
+    win: &mut OpenHistoryWindow,
+    surface_style: GlobalSurfaceStyle,
+    reduce_tp: bool,
+    allow_screenshots: bool,
+) {
+    let want_liquid = !reduce_tp && surface_style.is_liquid_glass() && win.hwnd != 0;
+    if want_liquid {
+        let w_px = win.size_px.0 as i32;
+        let h_px = win.size_px.1 as i32;
+        let (ox, oy) = win.origin_px;
+        if let Some(capture) = win.capture.as_mut() {
+            capture.sync_with_lens(
+                win.hwnd,
+                (ox, oy),
+                (w_px, h_px),
+                Some([ox, oy, ox + w_px, oy + h_px]),
+                true,
+                allow_screenshots,
+            );
+        }
+    } else if let Some(capture) = win.capture.as_mut() {
+        capture.stop();
+    }
+
+    let Some(bd) = win.backdrop.as_mut() else {
+        return;
+    };
+    if reduce_tp {
+        let _ = bd.hide();
+        return;
+    }
+    let scale = win.dpi_scale.max(0.5);
+    let inset_dip = 0.5 / scale;
+    let region = BackdropRegion::new(
+        inset_dip,
+        inset_dip,
+        (win.size_dip.0 - 2.0 * inset_dip).max(0.0),
+        (win.size_dip.1 - 2.0 * inset_dip).max(0.0),
+        (HISTORY_RAIL_RADIUS_DIP - inset_dip).max(0.0),
+    );
+    let _ = bd.set_blur_sigma(shell_ui::dock::dock_frost_radius(surface_style.blur_percent) * 0.5);
+    if let Err(err) = bd.update_region(region, scale) {
+        shell_win32::log_warn(format!(
+            "[nanoshot] history HostBackdrop update_region failed: {err}"
+        ));
+    }
 }
 
 /// Lazy host managing the floating right-docked Liquid Glass NanoShot history rail.
@@ -101,6 +169,7 @@ impl HistoryPanelHost {
     pub(crate) fn open_on_ui_thread(self: &Arc<Self>) {
         if let Some(existing) = self.focus_existing_if_open() {
             existing.focus();
+            self.sync_appearance_on_ui_thread();
             self.refresh_entries_async();
             return;
         }
@@ -112,14 +181,7 @@ impl HistoryPanelHost {
         let dpi_scale = geom.dpi_scale;
         let dark = self.runtime.effective_dark_theme();
         let reduce_tp = self.runtime.effective_reduce_transparency();
-        let blur_percent = self
-            .runtime
-            .settings_store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .settings()
-            .preferences
-            .effective_dock_blur();
+        let (surface_style, _allow_screenshots) = current_history_surface_style(&self.runtime);
         let locale = self.runtime.locale();
         let show_direct = (self.hooks.read_prefs)().history_show_annotated_directly;
         let callbacks = self.build_callbacks();
@@ -138,12 +200,17 @@ impl HistoryPanelHost {
             panel_height_dip: size_dip.1,
             theme_dark: dark,
             reduce_transparency: reduce_tp,
-            blur_percent,
+            blur_percent: surface_style.blur_percent,
+            surface_style,
+            dpi_scale,
             use_external_backdrop: true,
             locale,
             callbacks,
         };
 
+        let lens_surface = rune::NativeSurface::new();
+        let optics = macos_optical::OpticalCompositor::new()
+            .with_lens_surface(lens_surface.clone());
         let app_spec = AppSpec::new(
             "NanoShot History",
             size_dip,
@@ -151,10 +218,12 @@ impl HistoryPanelHost {
             history_host_view,
         );
         let app = App::new(app_spec)
-            .compositor(macos_optical::OpticalCompositor::new())
+            .compositor(optics)
             .frame_latency(1)
             .init(move || initial_state);
         let app_handle = app.handle();
+        let wake_handle = app_handle.clone();
+        let capture = BackdropCapture::start(lens_surface, move || wake_handle.wake());
 
         {
             let mut guard = self.open_window.lock().unwrap_or_else(|e| e.into_inner());
@@ -163,7 +232,11 @@ impl HistoryPanelHost {
                 window_handle: None,
                 app_handle: app_handle.clone(),
                 backdrop: None,
+                capture,
+                origin_px,
+                size_px,
                 size_dip,
+                dpi_scale,
             });
         }
 
@@ -221,6 +294,30 @@ impl HistoryPanelHost {
         self.refresh_entries_async();
     }
 
+    /// Synchronizes live global material (`LiquidGlass` vs `Frosted`, `Clear` vs `Tinted`, blur),
+    /// theme polarity, Reduce Transparency, locale, and desktop lens capture onto the open history
+    /// rail on the UI thread.
+    pub(crate) fn sync_appearance_on_ui_thread(&self) {
+        let dark = self.runtime.effective_dark_theme();
+        let reduce_tp = self.runtime.effective_reduce_transparency();
+        let locale = self.runtime.locale();
+        let (surface_style, allow_screenshots) = current_history_surface_style(&self.runtime);
+
+        let mut guard = self.open_window.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(slot) = guard.as_mut() else {
+            return;
+        };
+        sync_open_window_backdrop_and_capture(slot, surface_style, reduce_tp, allow_screenshots);
+        let dpi_scale = slot.dpi_scale;
+        slot.app_handle.update(move |st, _| {
+            st.theme_dark = dark;
+            st.reduce_transparency = reduce_tp;
+            st.set_surface_style(surface_style);
+            st.dpi_scale = dpi_scale;
+            st.locale = locale;
+        });
+    }
+
     fn focus_existing_if_open(&self) -> Option<WindowHandle> {
         let guard = self.open_window.lock().unwrap_or_else(|e| e.into_inner());
         guard.as_ref().and_then(|w| w.window_handle.clone())
@@ -240,9 +337,10 @@ impl HistoryPanelHost {
             ));
         }
         let reduce_tp = self.runtime.effective_reduce_transparency();
+        let (surface_style, allow_screenshots) = current_history_surface_style(&self.runtime);
         let mut backdrop = match HostBackdropController::attach_with_style(
             hwnd,
-            BackdropStyle::popover(),
+            BackdropStyle::dock_liquid_glass(surface_style.blur_percent),
         ) {
             Ok(mut bd) => {
                 if reduce_tp {
@@ -279,6 +377,10 @@ impl HistoryPanelHost {
         if let Some(slot) = guard.as_mut() {
             slot.hwnd = hwnd;
             slot.backdrop = backdrop;
+            slot.origin_px = origin_px;
+            slot.size_px = size_px;
+            slot.dpi_scale = dpi_scale;
+            sync_open_window_backdrop_and_capture(slot, surface_style, reduce_tp, allow_screenshots);
         }
     }
 
@@ -289,22 +391,15 @@ impl HistoryPanelHost {
             let guard = self.open_window.lock().unwrap_or_else(|e| e.into_inner());
             guard
                 .as_ref()
-                .map(|w| (w.app_handle.clone(), w.size_dip))
+                .map(|w| (w.app_handle.clone(), w.size_dip, w.dpi_scale))
         };
-        let Some((handle, size_dip)) = win_info else {
+        let Some((handle, size_dip, dpi_scale)) = win_info else {
             return;
         };
         let locale = self.runtime.locale();
         let dark = self.runtime.effective_dark_theme();
         let reduce_tp = self.runtime.effective_reduce_transparency();
-        let blur_percent = self
-            .runtime
-            .settings_store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .settings()
-            .preferences
-            .effective_dock_blur();
+        let (surface_style, _allow_screenshots) = current_history_surface_style(&self.runtime);
         let show_direct = (self.hooks.read_prefs)().history_show_annotated_directly;
 
         submit_mta(move || {
@@ -324,7 +419,8 @@ impl HistoryPanelHost {
                 st.panel_height_dip = size_dip.1;
                 st.theme_dark = dark;
                 st.reduce_transparency = reduce_tp;
-                st.blur_percent = blur_percent;
+                st.set_surface_style(surface_style);
+                st.dpi_scale = dpi_scale;
                 st.locale = locale;
             });
         });
@@ -375,6 +471,9 @@ impl HistoryPanelHost {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(mut win) = taken {
+            if let Some(mut cap) = win.capture.take() {
+                cap.stop();
+            }
             if let Some(mut bd) = win.backdrop.take() {
                 let _ = bd.hide();
             }

@@ -1127,6 +1127,27 @@ use super::*;
     }
 
     #[test]
+    fn wecom_reopens_through_its_entry_point_when_tray_does_not_respond() {
+        let target = AppTargetSpec {
+            app_id: "wxwork".into(),
+            exe_path: Some(PathBuf::from(r"C:\Program Files\WXWork\WXWork.exe")),
+            ..Default::default()
+        };
+        let mut backend = MockActivationBackend::default();
+        backend.insert_window(self_hidden_qt_main_window(45, 21));
+        let mut guard = PendingLaunchGuard::default();
+        let now = Instant::now();
+        let mut wake = |hwnd| execute_activate_or_launch(
+            &target, false, now, Some(MainWindowRecord { hwnd, pid: 21 }),
+            &[21], None, &mut guard, &mut HashSet::new(), &mut backend,
+        );
+        assert_eq!(wake(45), ActivationOutcome::FallbackLaunchedIpcSingleInstance);
+        assert_eq!(wake(46), ActivationOutcome::SuppressedByPendingLaunchGuard);
+        assert_eq!(backend.spawn_new_process_calls, 1);
+        assert!(backend.show_window_async_calls.is_empty());
+    }
+
+    #[test]
     fn patch_5_self_hidden_cached_main_wakes_via_tray_before_any_external_show() {
         // An external `ShowWindowAsync` on a window the app hid itself maps the HWND without the
         // app's own show path: Qt keeps `QWidget::isVisible() == false`, never repaints, and the

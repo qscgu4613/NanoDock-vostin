@@ -4,6 +4,9 @@ use shell_ui::colors::srgb_rgba;
 use shell_ui::widget_renderer::{
     DesktopWidgetCardView, DesktopWidgetItemView, DesktopWidgetsState, desktop_widgets_view,
 };
+use shell_ui::shot::{
+    HISTORY_RAIL_WIDTH_DIP, ShotHistoryItemView, ShotHistoryState, shot_history_view,
+};
 use shell_ui::{
     APPS_LAUNCHER_HEIGHT_DIP, APPS_LAUNCHER_WIDTH_DIP, AppsLauncherCategory, AppsLauncherItem,
     AppsLauncherState, GlobalSurfaceStyle, POPOVER_SHADOW_MARGIN_DIP, UiLocale, apps_launcher_view,
@@ -626,4 +629,124 @@ fn desktop_widgets_and_floating_launcher_liquid_glass_snapshots() {
         lph,
         &l_target.read(&gpu.device),
     );
+}
+
+const SHOT_HISTORY_CANVAS: (f32, f32) = (HISTORY_RAIL_WIDTH_DIP + 48.0, 560.0);
+
+fn shot_history_scene(s: &ShotHistoryState, _cx: &mut Cx<ShotHistoryState>) -> El {
+    el().size(SHOT_HISTORY_CANVAS.0, SHOT_HISTORY_CANVAS.1)
+        .child(scenic_backdrop(
+            SHOT_HISTORY_CANVAS.0,
+            SHOT_HISTORY_CANVAS.1,
+            s.theme_dark,
+        ))
+        .child(
+            el().absolute(24.0, 24.0)
+                .size(HISTORY_RAIL_WIDTH_DIP, SHOT_HISTORY_CANVAS.1 - 48.0)
+                .child(shot_history_view(s)),
+        )
+}
+
+#[test]
+fn shot_history_liquid_glass_snapshots() {
+    let Some(gpu) = Gpu::test_headless() else {
+        eprintln!("skipping shot history Liquid Glass snapshots: no headless GPU adapter");
+        return;
+    };
+    let dir = snapshot_output_dir("shell-ui-snapshots");
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let scale = 1.5_f32;
+    let (pw, ph) = (
+        (SHOT_HISTORY_CANVAS.0 * scale) as u32,
+        (SHOT_HISTORY_CANVAS.1 * scale) as u32,
+    );
+    let target = Offscreen::new(&gpu.device, pw, ph);
+
+    let thumb_a = rune::Pixels::from_rgba(96, 96, make_demo_icon_rgba([38, 42, 54], [20, 24, 34], [96, 178, 255], 0));
+    let thumb_b = rune::Pixels::from_rgba(96, 96, make_demo_icon_rgba([92, 168, 232], [58, 128, 86], [255, 214, 102], 2));
+    let thumb_c = rune::Pixels::from_rgba(96, 96, make_demo_icon_rgba([236, 242, 250], [210, 222, 240], [52, 120, 246], 1));
+
+    let items = vec![
+        ShotHistoryItemView {
+            id: "hist-1".into(),
+            source_app: "Dimo".into(),
+            timestamp_label: "刚刚".into(),
+            resolution_label: "1282 × 114".into(),
+            thumbnail: Some(thumb_a),
+            ..ShotHistoryItemView::default()
+        },
+        ShotHistoryItemView {
+            id: "hist-2".into(),
+            source_app: "桌面区域".into(),
+            timestamp_label: "17 小时前".into(),
+            resolution_label: "1929 × 263".into(),
+            thumbnail: Some(thumb_b.clone()),
+            annotated_children: vec![ShotHistoryItemView {
+                id: "hist-2-ann".into(),
+                parent_id: Some("hist-2".into()),
+                source_app: "桌面区域".into(),
+                timestamp_label: "16 小时前".into(),
+                resolution_label: "1929 × 263".into(),
+                annotation_count: 2,
+                is_annotated_image: true,
+                thumbnail: Some(thumb_b),
+                ..ShotHistoryItemView::default()
+            }],
+            ..ShotHistoryItemView::default()
+        },
+        ShotHistoryItemView {
+            id: "hist-3".into(),
+            source_app: "微信".into(),
+            timestamp_label: "1 天前".into(),
+            resolution_label: "1521 × 1060".into(),
+            thumbnail: Some(thumb_c),
+            ..ShotHistoryItemView::default()
+        },
+    ];
+
+    for (tag, dark, reduced, frosted) in [
+        ("liquid_glass_light", false, false, false),
+        ("liquid_glass_dark", true, false, false),
+        ("reduce_transparency", false, true, false),
+        ("frosted_dark", true, false, true),
+    ] {
+        let mut st = ShotHistoryState {
+            items: items.clone(),
+            hovered_id: Some("hist-1".into()),
+            panel_width_dip: HISTORY_RAIL_WIDTH_DIP,
+            panel_height_dip: SHOT_HISTORY_CANVAS.1 - 48.0,
+            theme_dark: dark,
+            reduce_transparency: reduced,
+            dpi_scale: scale,
+            use_external_backdrop: false,
+            locale: UiLocale::ZhCn,
+            ..ShotHistoryState::default()
+        };
+        st.set_surface_style(GlobalSurfaceStyle::from_flags(frosted, true, 25));
+
+        let mut rt = Runtime::new(st, shot_history_scene, SHOT_HISTORY_CANVAS, Env::new(dark, scale));
+        rt.frame(0.0);
+        rt.frame(0.05);
+        let has_liquid_glass = rt
+            .effect_slots()
+            .any(|slot| slot.mark == macos_optical::MARK_LIQUID_GLASS);
+        let expect_optical = !frosted && !reduced;
+        assert_eq!(
+            has_liquid_glass, expect_optical,
+            "shot history {tag}: expected MARK_LIQUID_GLASS={expect_optical}, got {has_liquid_glass}"
+        );
+        macos_optical::render_runtime_to_offscreen(
+            &mut renderer,
+            &gpu.device,
+            &gpu.queue,
+            &target,
+            &mut rt,
+        );
+        write_png(
+            &dir.join(format!("shot_history_{tag}.png")),
+            pw,
+            ph,
+            &target.read(&gpu.device),
+        );
+    }
 }

@@ -445,6 +445,7 @@ impl ShellRuntime {
         self.sync_search_appearance();
         self.sync_archive_appearance();
         self.sync_appmgr_appearance();
+        self.sync_shot_appearance();
         if let Some(sm) = self.stage_manager_handle() {
             sm.notify_theme_changed();
         }

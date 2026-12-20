@@ -2,11 +2,11 @@
 ; Built via packaging/windows/build-release.ps1
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.3"
+  #define MyAppVersion "0.2.4"
 #endif
 
 #ifndef MyAppVersionLabel
-  #define MyAppVersionLabel "v0.2.3"
+  #define MyAppVersionLabel "v0.2.4"
 #endif
 
 #ifndef MyStageDir

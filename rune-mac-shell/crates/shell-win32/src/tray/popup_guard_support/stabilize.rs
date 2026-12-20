@@ -19,7 +19,7 @@ use super::discovery::{
     inspect_live_tray_hover_popup_hwnd, monitor_handle_for_point, monitor_handle_for_rect,
     query_monitor_bounds_for_rect, query_monitor_work_area_for_rect,
 };
-use super::foreground::is_tray_menu_hwnd_app_managed;
+use super::foreground::should_yield_tray_menu_hwnd;
 use super::{
     ACTIVE_TRAY_POPUP_GUARD_GEN, ACTIVE_TRAY_POPUP_GUARD_IS_HOVER, ACTIVE_TRAY_POPUP_GUARD_TID,
     cancel_active_tray_popup_guard_with_kind, collect_tray_entry_tree_pids,
@@ -104,7 +104,7 @@ fn compute_click_or_hover_reposition(
         };
         return compute_clamped_tray_popup_origin(popup.rect, bar_rc, mon);
     }
-    if is_tray_menu_hwnd_app_managed(popup.hwnd) {
+    if should_yield_tray_menu_hwnd(popup.hwnd, popup.rect.top, bar_rc.top) {
         return None;
     }
     if let Some(icon_rc) = icon_rect_px.filter(|r| !r.is_empty()) {

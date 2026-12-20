@@ -11,7 +11,7 @@ use shell_win32::{
     EdgeSummonConfig, EdgeSummonGate, EdgeSummonInput, EdgeSummonScenario, FullscreenOverlayPeek,
     FullscreenOverlayPeekInput, FullscreenTransitionEvent, FullscreenTransitionMachine,
     HOME_INDICATOR_DOCK_HIDE_DELAY_MS, HOME_INDICATOR_KEEP_OPEN_MARGIN_DIP, MonitorTopology,
-    MonitorWindowMode, ScreenRectPx, SubOverlayHoldLock,
+    ScreenRectPx, SubOverlayHoldLock,
     compute_expanded_dock_keep_open_rect_px_with_margin, is_native_popup_menu_open,
 };
 
@@ -31,6 +31,8 @@ pub(super) struct DockAutohideState {
     pub(super) same_mon_edge_gate: EdgeSummonGate,
     pub(super) sub_overlay_hold: SubOverlayHoldLock,
     pub(super) was_cursor_hitting_dock: bool,
+    next_visibility_check_ms: u64,
+    pub(super) pointer_monitor: Option<(isize, u64)>,
 }
 
 impl DockAutohideState {
@@ -43,6 +45,8 @@ impl DockAutohideState {
             same_mon_edge_gate: EdgeSummonGate::new(),
             sub_overlay_hold: SubOverlayHoldLock::new(),
             was_cursor_hitting_dock: false,
+            next_visibility_check_ms: 0,
+            pointer_monitor: None,
         }
     }
 }
@@ -58,9 +62,8 @@ pub(super) struct DockAutohideTickCtx<'a> {
     pub(super) dock_horiz_speed_dip_per_sec: f32,
     pub(super) dock_vert_speed_dip_per_sec: f32,
     pub(super) user_auto_hide: bool,
-    pub(super) immersive_hidden: bool,
+    pub(super) protected_game: bool,
     pub(super) cached_dock_fs: bool,
-    pub(super) cached_dock_mode: MonitorWindowMode,
     pub(super) cached_should_dodge: bool,
     pub(super) is_migrating: bool,
     pub(super) motion_cfg: &'a MotionConfig,
@@ -191,6 +194,14 @@ pub(super) fn tick_dock_fullscreen_and_autohide(
         }
     }
 
+    if !ctx.is_migrating && !state.fs_machine.is_transitioning()
+        && !ctx.runtime.dock_currently_hidden.load(Ordering::Acquire)
+        && ctx.now_ms >= state.next_visibility_check_ms
+    {
+        state.next_visibility_check_ms = ctx.now_ms.saturating_add(1_000);
+        recover_missing_dock(ctx);
+    }
+
     DockAutohideTickResult {
         active_motion,
         dock_drag_active,
@@ -198,6 +209,30 @@ pub(super) fn tick_dock_fullscreen_and_autohide(
         dock_layout,
         dock_scale,
     }
+}
+
+// A failed OS show or external hide can leave the logical Dock visible indefinitely.
+// Revalidate on the UI thread so a queued recovery never overrides a later hide.
+fn recover_missing_dock(ctx: &DockAutohideTickCtx<'_>) {
+    use super::screenshot_yield::{is_hwnd_visible, is_internal_shot_active};
+    let hwnd = ctx.runtime.dock_hwnd();
+    if hwnd == 0 || is_hwnd_visible(hwnd) || is_internal_shot_active() || ctx.protected_game {
+        return;
+    }
+    let runtime = Arc::clone(ctx.runtime);
+    let compositor = Arc::clone(ctx.dock_compositor);
+    ctx.runtime.dock_handle.update_if(move |dock, _| {
+        if runtime.dock_hwnd() != hwnd || runtime.dock_currently_hidden.load(Ordering::Acquire)
+            || runtime.is_screenshot_yield_active() || is_internal_shot_active()
+            || is_hwnd_visible(hwnd)
+        {
+            return false;
+        }
+        let Ok(mut comp) = compositor.lock() else { return false };
+        comp.set_fullscreen_hidden(false, false, dock.current_resting_bounds());
+        dock.snap_auto_hidden(false);
+        true
+    });
 }
 
 fn build_edge_summon_config(motion_cfg: &MotionConfig) -> EdgeSummonConfig {
@@ -312,11 +347,9 @@ fn tick_dock_fullscreen_peek(
     probe: &DockEdgeProbe,
 ) -> bool {
     if ctx.cached_dock_fs && !state.fs_machine.is_transitioning() {
-        let suppress_edge_summon = ctx.cached_dock_mode.is_exclusive_d3d() || ctx.immersive_hidden;
+        let suppress_edge_summon = ctx.protected_game;
         let show = if suppress_edge_summon {
-            // Suppress mouse-edge Dock summon strictly over exclusive D3D fullscreen games or
-            // immersive cursor-hidden/clipped sessions so moving the cursor to the edge never
-            // ejects a game to desktop. Still honor explicit Dock popovers/drags/launcher holds.
+            // Explicit popovers and drags still hold the Dock open over a game.
             state.same_mon_edge_gate.reset();
             let explicit_hold = probe.dock_hold_visible || probe.dock_drag_active;
             if !explicit_hold {
@@ -481,10 +514,7 @@ fn tick_dock_normal_autohide(
             && cy >= probe.dock_monitor.bottom - strip_2dip_px
             && cy <= probe.dock_monitor.bottom
     });
-    let cursor_at_bottom_edge = if ctx.immersive_hidden {
-        state.same_mon_edge_gate.reset();
-        false
-    } else if ctx.runtime.dock_currently_hidden.load(Ordering::Acquire) {
+    let cursor_at_bottom_edge = if ctx.runtime.dock_currently_hidden.load(Ordering::Acquire) {
         state
             .same_mon_edge_gate
             .update_with_seam(
@@ -512,8 +542,7 @@ fn tick_dock_normal_autohide(
         state.same_mon_edge_gate.reset();
         at_bottom_2dip && probe.exposed_dock_bottom
     };
-    let cursor_in_expanded_dock = !ctx.immersive_hidden
-        && ctx
+    let cursor_in_expanded_dock = ctx
             .cursor_opt
             .is_some_and(|(cx, cy)| {
                 probe.expanded_keep_open.contains_point(cx, cy)
@@ -547,7 +576,6 @@ fn tick_dock_normal_autohide(
             ctx.runtime.set_dock_drag_click_suppressed(false);
         }
         let dock_comp_ui = Arc::clone(ctx.dock_compositor);
-        let suppress_topmost = ctx.cached_dock_mode.is_exclusive_d3d() || ctx.immersive_hidden;
         ctx.runtime.dock_handle.update(move |dock_state, _| {
             let _stage = enter_ui_stage(UiStage::DockSync);
             if next_hidden {
@@ -555,7 +583,7 @@ fn tick_dock_normal_autohide(
             }
             dock_state.set_auto_hidden(next_hidden);
             if let Ok(mut comp) = dock_comp_ui.lock() {
-                comp.set_auto_hidden_with_topmost(next_hidden, !suppress_topmost);
+                comp.set_auto_hidden(next_hidden);
             }
         });
     }
@@ -588,7 +616,7 @@ fn sync_native_taskbar_strip(
 ) {
     let wanted = !dock_hidden
         && ctx.user_auto_hide
-        && !ctx.immersive_hidden
+        && !ctx.protected_game
         && !probe.dock_drag_active
         && probe.edge == shell_win32::DockEdge::Bottom
         && !ctx.runtime.is_screenshot_yield_active()

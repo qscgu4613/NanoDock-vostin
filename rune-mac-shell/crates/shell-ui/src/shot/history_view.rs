@@ -21,7 +21,7 @@ use crate::colors::{shot_annotation_swatches, shot_palette};
 
 use super::copy::shot_copy;
 use super::state::{
-    ShotHistoryItemView, ShotHistoryState, apply_shot_tinted_glass, build_shot_theme,
+    ShotHistoryItemView, ShotHistoryState, apply_shot_history_surface_material, build_shot_theme,
 };
 
 /// Outer continuous corner radius of the right-docked history rail (`20 - 8 = 12` concentric rows).
@@ -162,6 +162,29 @@ fn display_source_app<'a>(source_app: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
+fn history_row_surface_colors(state: &ShotHistoryState, highlighted: bool) -> (Color, Color) {
+    let pal = shot_palette(state.theme_dark, state.reduce_transparency);
+    if state.reduce_transparency {
+        let fill = if highlighted {
+            pal.card_hover_bg
+        } else {
+            pal.card_bg
+        };
+        return (fill, pal.card_border);
+    }
+    if state.theme_dark {
+        if highlighted {
+            (Color::WHITE.alpha(0.15), Color::WHITE.alpha(0.18))
+        } else {
+            (Color::WHITE.alpha(0.08), Color::WHITE.alpha(0.10))
+        }
+    } else if highlighted {
+        (Color::WHITE.alpha(0.46), Color::BLACK.alpha(0.12))
+    } else {
+        (Color::WHITE.alpha(0.26), Color::BLACK.alpha(0.07))
+    }
+}
+
 fn build_history_header(state: &ShotHistoryState, theme: &MacTheme) -> El {
     let copy = shot_copy(state.locale);
     let pal = shot_palette(state.theme_dark, state.reduce_transparency);
@@ -215,7 +238,7 @@ fn build_history_header(state: &ShotHistoryState, theme: &MacTheme) -> El {
         .w_full()
         .px(14.0)
         .pt(12.0)
-        .pb(10.0)
+        .pb(4.0)
         .gap(6.0)
         .center_y()
         .child(
@@ -360,7 +383,7 @@ fn build_nested_annotated_row(
     let is_selected = state.selected_id.as_deref() == Some(child.id.as_str());
     let is_hovered = state.hovered_id.as_deref() == Some(child.id.as_str());
     let fill = if is_selected || is_hovered {
-        pal.card_hover_bg
+        history_row_surface_colors(state, true).0
     } else {
         Color::TRANSPARENT
     };
@@ -446,21 +469,14 @@ fn build_nested_annotated_list(item: &ShotHistoryItemView, state: &ShotHistorySt
     el().w_full().pl(14.0).pr(6.0).pb(6.0).child(list)
 }
 
-fn build_history_row(item: &ShotHistoryItemView, state: &ShotHistoryState) -> El {
+fn build_history_row_meta(
+    item: &ShotHistoryItemView,
+    state: &ShotHistoryState,
+    ann_children_count: usize,
+    is_expanded: bool,
+) -> El {
     let copy = shot_copy(state.locale);
     let pal = shot_palette(state.theme_dark, state.reduce_transparency);
-    let is_selected = state.selected_id.as_deref() == Some(item.id.as_str());
-    let is_hovered = state.hovered_id.as_deref() == Some(item.id.as_str());
-    let ann_children_count = item.annotated_children.len();
-    let is_expanded =
-        !state.show_annotated_directly && ann_children_count > 0 && state.is_expanded(&item.id);
-
-    let row_fill = if is_selected || is_hovered {
-        pal.card_hover_bg
-    } else {
-        pal.card_bg
-    };
-
     let app_name = display_source_app(&item.source_app, copy.history_source_desktop).to_owned();
     let app_dot = source_app_dot_color(&item.source_app, pal.accent);
 
@@ -538,6 +554,25 @@ fn build_history_row(item: &ShotHistoryItemView, state: &ShotHistoryState) -> El
         );
     }
 
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .pt(2.0)
+        .gap(6.0)
+        .child(top_line)
+        .child(sub_line)
+}
+
+fn build_history_row(item: &ShotHistoryItemView, state: &ShotHistoryState) -> El {
+    let is_selected = state.selected_id.as_deref() == Some(item.id.as_str());
+    let is_hovered = state.hovered_id.as_deref() == Some(item.id.as_str());
+    let ann_children_count = item.annotated_children.len();
+    let is_expanded =
+        !state.show_annotated_directly && ann_children_count > 0 && state.is_expanded(&item.id);
+
+    let (row_fill, row_border) = history_row_surface_colors(state, is_selected || is_hovered);
+    let (group_fill, group_border) = history_row_surface_colors(state, false);
+
     let id_hover = item.id.clone();
     let id_select = item.id.clone();
     let id_ctx = item.id.clone();
@@ -551,7 +586,19 @@ fn build_history_row(item: &ShotHistoryItemView, state: &ShotHistoryState) -> El
         .gap(9.0)
         .radius(HISTORY_ROW_RADIUS_DIP)
         .continuous_corners()
-        .fill(row_fill)
+        .fill(if is_expanded && !(is_selected || is_hovered) {
+            Color::TRANSPARENT
+        } else {
+            row_fill
+        })
+        .border(
+            if is_expanded { 0.0 } else { 0.75 },
+            if is_expanded {
+                Color::TRANSPARENT
+            } else {
+                row_border
+            },
+        )
         .hit()
         .on_hover_change(move |st: &mut ShotHistoryState, inside: bool, _tx: &mut Tx| {
             if inside {
@@ -577,15 +624,7 @@ fn build_history_row(item: &ShotHistoryItemView, state: &ShotHistoryState) -> El
             state.show_annotated_directly && item.is_annotated_image,
             state,
         ))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .pt(2.0)
-                .gap(6.0)
-                .child(top_line)
-                .child(sub_line),
-        )
+        .child(build_history_row_meta(item, state, ann_children_count, is_expanded))
         .child(build_more_button(&item.id, state));
 
     if is_expanded {
@@ -594,7 +633,8 @@ fn build_history_row(item: &ShotHistoryItemView, state: &ShotHistoryState) -> El
             .w_full()
             .radius(HISTORY_ROW_RADIUS_DIP)
             .continuous_corners()
-            .fill(pal.card_bg)
+            .fill(group_fill)
+            .border(0.75, group_border)
             .child(main_row)
             .child(build_nested_annotated_list(item, state))
     } else {
@@ -629,7 +669,7 @@ fn build_history_context_menu(
         .min_width(HISTORY_MENU_W_DIP)
         .max_width(HISTORY_MENU_W_DIP)
         .no_shadow_margin()
-        .liquid_glass(true)
+        .liquid_glass(!state.reduce_transparency && state.surface_style.is_liquid_glass())
         .animated(false)
         .item(
             MacMenuItem::new("edit", copy.history_edit)
@@ -714,7 +754,6 @@ fn build_history_context_menu(
 /// Renders the narrow floating Liquid Glass right-docked NanoShot history panel.
 pub fn shot_history_view(state: &ShotHistoryState) -> El {
     let theme = build_shot_theme(state.theme_dark, state.reduce_transparency, state.locale);
-    let pal = shot_palette(state.theme_dark, state.reduce_transparency);
 
     let scroll_body = if state.items.is_empty() {
         build_empty_state(state)
@@ -784,8 +823,8 @@ pub fn shot_history_view(state: &ShotHistoryState) -> El {
         })
         .build(&theme);
 
-    let panel = col()
-        .key("shot-history-panel")
+    let clipped_content = col()
+        .key("shot-history-content-clip")
         .w_full()
         .h_full()
         .radius(HISTORY_RAIL_RADIUS_DIP)
@@ -793,25 +832,23 @@ pub fn shot_history_view(state: &ShotHistoryState) -> El {
         .clip_rounded(HISTORY_RAIL_RADIUS_DIP)
         .motion(Spring::NONE)
         .child(build_history_header(state, &theme))
-        .child(
-            el().w_full()
-                .h(1.0)
-                .fill(pal.toolbar_divider)
-                .a11y_hidden(),
-        )
         .child(scrollable);
 
-    let panel_with_track = if state.reduce_transparency {
-        panel
-    } else {
-        panel.fill(crate::surface_material::lens_track_color(state.theme_dark))
-    };
+    let panel_shell = col()
+        .key("shot-history-panel")
+        .w_full()
+        .h_full()
+        .radius(HISTORY_RAIL_RADIUS_DIP)
+        .continuous_corners()
+        .motion(Spring::NONE)
+        .child(clipped_content);
 
-    let glass_panel = apply_shot_tinted_glass(
-        panel_with_track,
+    let glass_panel = apply_shot_history_surface_material(
+        panel_shell,
+        state.surface_style,
         state.theme_dark,
         state.reduce_transparency,
-        state.blur_percent.max(35),
+        state.dpi_scale,
         !state.use_external_backdrop,
         !state.use_external_backdrop,
     );

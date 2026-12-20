@@ -213,6 +213,17 @@ impl NanoShotController {
         }
     }
 
+    /// Synchronizes live global material (`LiquidGlass` vs `Frosted`, `Clear` vs `Tinted`, blur),
+    /// theme polarity, Reduce Transparency, and locale updates into the open NanoShot history rail.
+    pub fn sync_appearance(&self) {
+        let Some(history) = std::sync::OnceLock::get(&self.history).cloned() else {
+            return;
+        };
+        (self.ui_dispatcher)(Box::new(move || {
+            history.sync_appearance_on_ui_thread();
+        }));
+    }
+
     /// Opens the full-viewport annotation editor pre-loaded with an existing lossless image and its
     /// non-destructive vector annotations (used for history re-editing and pin double-click reflow).
     pub fn open_editor_with_image(
@@ -286,6 +297,9 @@ impl NanoShotController {
         let Some(overlay) = std::sync::OnceLock::get(&self.overlay).cloned() else {
             return;
         };
+        let Some(capture) = crate::app::event_loop::PendingCapture::begin() else {
+            return;
+        };
         let hidden = if prefs.hide_shell_during_capture {
             overlay.hide_shell_overlays_for_capture()
         } else {
@@ -329,6 +343,7 @@ impl NanoShotController {
                     reedit_mode: false,
                     hidden_shell_hwnds: hidden,
                 });
+                drop(capture);
             }));
         });
     }

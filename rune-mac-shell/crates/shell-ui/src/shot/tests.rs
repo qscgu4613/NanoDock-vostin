@@ -676,3 +676,70 @@ fn record_bar_stop_and_cancel_buttons_stay_within_bounds_and_dispatch_callbacks(
         assert_eq!(cancel_hits.load(Ordering::SeqCst), 1);
     }
 }
+
+#[test]
+fn shot_history_follows_global_surface_style_and_omits_header_divider() {
+    use crate::surface_material::GlobalSurfaceStyle;
+
+    let styles = [
+        GlobalSurfaceStyle::from_flags(false, false, 25),
+        GlobalSurfaceStyle::from_flags(false, true, 25),
+        GlobalSurfaceStyle::from_flags(true, true, 40),
+    ];
+
+    for style in styles {
+        for &(dark, rt_flag) in &[(false, false), (true, false), (true, true)] {
+            let mut state = ShotHistoryState {
+                theme_dark: dark,
+                reduce_transparency: rt_flag,
+                panel_width_dip: 304.0,
+                panel_height_dip: 480.0,
+                use_external_backdrop: false,
+                ..ShotHistoryState::default()
+            };
+            state.set_surface_style(style);
+            state.items.push(ShotHistoryItemView {
+                id: "cap-glass".into(),
+                source_app: "Dimo".into(),
+                timestamp_label: "刚刚".into(),
+                resolution_label: "1280 × 720".into(),
+                ..ShotHistoryItemView::default()
+            });
+
+            let mut rt = Runtime::new(
+                state,
+                |s, _| shot_history_view(s),
+                (304.0, 480.0),
+                Env::new(dark, 1.5),
+            );
+            rt.frame(0.0);
+
+            let elements = rt.elements();
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("shot-history-panel")),
+                "outer history panel shell must mount"
+            );
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("shot-history-content-clip")),
+                "inner rounded clip container must mount separately from glass shell"
+            );
+            let header = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("shot-history-header"))
+                .expect("history header must mount");
+            let has_header_divider = elements.iter().any(|e| {
+                (e.rect[3] - 1.0).abs() < 0.25
+                    && e.rect[2] > 200.0
+                    && (e.rect[1] - (header.rect[1] + header.rect[3])).abs() < 3.0
+            });
+            assert!(
+                !has_header_divider,
+                "horizontal 1px divider below history header must be removed"
+            );
+        }
+    }
+}

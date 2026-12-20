@@ -82,11 +82,13 @@ impl FilesWindowController {
                     tab.selected_paths.clear();
                     tab.last_anchor_index = None;
                     self.sync_pane_into_ui(pane, state);
+                    self.sync_inline_preview(state);
                 }
             }
             FilesAction::SetViewMode(mode) => {
                 self.view_mode = *mode;
                 state.view_mode = *mode;
+                self.sync_inline_preview(state);
             }
             FilesAction::SetSort(field, dir) => {
                 self.sort_field = *field;
@@ -104,6 +106,7 @@ impl FilesWindowController {
             }
             FilesAction::ToggleInspectorPreview => {
                 state.inspector_visible = !state.inspector_visible;
+                self.sync_inline_preview(state);
             }
             FilesAction::ToggleSidebarMoreMenu => {
                 toggle_toolbar_menu(state, FilesToolbarMenu::SidebarMore);
@@ -154,7 +157,9 @@ impl FilesWindowController {
     ) -> bool {
         match action {
             FilesAction::NewWindow => {
-                if let Some(rt) = self.runtime.upgrade() { rt.open_files(None); }
+                if let Some(rt) = self.runtime.upgrade() {
+                    rt.open_new_files(None);
+                }
             }
             FilesAction::ReorderTab { id, target } => self.reorder_tab(*id, *target, state),
             FilesAction::NewTab(pane) => self.new_tab(*pane, state),
@@ -232,6 +237,7 @@ impl FilesWindowController {
         if let Some(loc) = prev {
             self.navigate_pane_internal(pane, loc, false);
             self.sync_pane_into_ui(pane, state);
+            self.sync_inline_preview(state);
         }
     }
 
@@ -248,6 +254,7 @@ impl FilesWindowController {
         if let Some(loc) = next {
             self.navigate_pane_internal(pane, loc, false);
             self.sync_pane_into_ui(pane, state);
+            self.sync_inline_preview(state);
         }
     }
 
@@ -259,6 +266,7 @@ impl FilesWindowController {
         if let Some(loc) = parent_loc {
             self.navigate_pane_internal(pane, loc, true);
             self.sync_pane_into_ui(pane, state);
+            self.sync_inline_preview(state);
         }
     }
 
@@ -364,6 +372,7 @@ impl FilesWindowController {
         tab.selected_paths = paths;
         state.active_pane = pane;
         self.sync_pane_into_ui(pane, state);
+        self.sync_inline_preview(state);
     }
 
     fn select_entry(
@@ -417,6 +426,7 @@ impl FilesWindowController {
             ui_tab_mut.focused_index = Some(index);
             ui_tab_mut.status_text = status;
         }
+        self.sync_inline_preview(state);
     }
 
     fn set_selection_paths(
@@ -451,6 +461,7 @@ impl FilesWindowController {
             ui_tab_mut.focused_index = first_idx;
             ui_tab_mut.status_text = status;
         }
+        self.sync_inline_preview(state);
     }
 
     fn reorder_tab(&mut self, id: u64, target: u64, state: &mut NanoFilesState) {
@@ -541,6 +552,7 @@ impl FilesWindowController {
                 self.reload_active_pane(pane);
             }
             self.sync_pane_into_ui(pane, state);
+            self.sync_inline_preview(state);
         }
     }
 
@@ -575,6 +587,7 @@ impl FilesWindowController {
             }
             state.search_active = true;
             self.sync_pane_into_ui(pane, state);
+            self.sync_inline_preview(state);
         }
     }
 }

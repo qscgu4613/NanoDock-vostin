@@ -39,6 +39,9 @@ pub struct PopoverState {
     pub blur_percent: u32,
     pub glass_tinted: bool,
     pub frosted: bool,
+    /// Per-surface frosted override (e.g. Dock right-click context menus) that survives
+    /// global preference sync without modifying the user's global `frosted` setting.
+    pub force_frosted: bool,
     pub locale: UiLocale,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
@@ -165,6 +168,7 @@ impl PopoverState {
             blur_percent: crate::dock::DEFAULT_DOCK_BLUR_PERCENT,
             glass_tinted: true,
             frosted: false,
+            force_frosted: false,
             locale,
             reduce_motion: false,
             reduce_transparency: false,
@@ -256,7 +260,7 @@ impl PopoverState {
     #[inline]
     pub fn surface_style(&self) -> crate::surface_material::GlobalSurfaceStyle {
         crate::surface_material::GlobalSurfaceStyle::from_flags(
-            self.frosted,
+            self.frosted || self.force_frosted,
             self.glass_tinted,
             self.blur_percent,
         )
