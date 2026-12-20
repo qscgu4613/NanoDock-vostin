@@ -7,7 +7,7 @@ use shell_compositor::{
     get_hwnd_dpi_scale, set_menubar_fullscreen_hidden,
 };
 use shell_ui::MenuBarBackdropMode;
-use shell_ui::menubar::{bar_surfaces, bar_surfaces_revision};
+use shell_ui::menubar::{bar_surfaces, bar_surfaces_revision, tray_card_area};
 use shell_win32::MonitorMetrics;
 
 use crate::layout::{
@@ -177,8 +177,14 @@ impl MenuBarCompositorState {
         let scale = self.dpi_scale.max(0.5);
         let px = |v: f32| (v * scale).round() as i32;
         let mut lens = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
-        for surface in bar_surfaces(self.monitor_id, self.is_primary) {
-            let [x, y, w, h] = surface.rect;
+        // The tray card's place is captured before the card opens; its glass would otherwise have
+        // nothing to show while it grows for the first time.
+        let card = tray_card_area(self.monitor_id, self.is_primary);
+        for [x, y, w, h] in bar_surfaces(self.monitor_id, self.is_primary)
+            .into_iter()
+            .map(|surface| surface.bounds)
+            .chain(card)
+        {
             lens[0] = lens[0].min(monitor.left + px(x));
             lens[1] = lens[1].min(monitor.top + px(y));
             lens[2] = lens[2].max(monitor.left + px(x + w));
@@ -242,6 +248,8 @@ impl MenuBarCompositorState {
     /// Limits the bar window to its glass, so that clicks anywhere else reach the window below.
     fn sync_window_region(&mut self) {
         const MARGIN_DIP: f32 = 8.0;
+        // Room for the shadow of the card.
+        const CARD_MARGIN_DIP: f32 = 12.0;
         if self.hwnd == 0 {
             return;
         }
@@ -255,13 +263,13 @@ impl MenuBarCompositorState {
         let mut rects = Vec::with_capacity(3);
         let px = |v: f32| (v * scale).round() as i32;
         for surface in &surfaces {
-            let [x, y, w, h] = surface.rect;
+            let [x, y, w, h] = surface.bounds;
             if surface.card {
                 rects.push((
-                    px(x - MARGIN_DIP),
-                    px(y - MARGIN_DIP),
-                    px(x + w + MARGIN_DIP),
-                    px(y + h + MARGIN_DIP),
+                    px(x - CARD_MARGIN_DIP),
+                    px(y - CARD_MARGIN_DIP),
+                    px(x + w + CARD_MARGIN_DIP),
+                    px(y + h + CARD_MARGIN_DIP),
                 ));
             } else {
                 let strip = &mut strips[usize::from(x + w * 0.5 > middle)];

@@ -202,6 +202,24 @@ pub fn clear_menubar_trigger_rects_for_monitor(monitor_id: isize) {
     }
 }
 
+/// Horizontal centre of a laid-out bar button, in window DIPs.
+pub(crate) fn trigger_center_x(monitor_id: isize, kind: MenuBarTriggerKind) -> Option<f32> {
+    let rects = read_trigger_rects_snapshot(monitor_id);
+    let rect = match kind {
+        MenuBarTriggerKind::AppleMenu => rects.apple,
+        MenuBarTriggerKind::Application { index, .. } => rects.application.get(index)?.0,
+        MenuBarTriggerKind::WindowMenu => rects.window,
+        MenuBarTriggerKind::WorkspaceMenu => rects.workspace,
+        MenuBarTriggerKind::Widgets => rects.widgets,
+        MenuBarTriggerKind::Ime => rects.ime,
+        MenuBarTriggerKind::Network => rects.network,
+        MenuBarTriggerKind::Battery => rects.battery,
+        MenuBarTriggerKind::ControlCenter => rects.control_center,
+        MenuBarTriggerKind::Clock => rects.clock,
+    };
+    is_valid_rect(rect).then_some(rect[0] + rect[2] * 0.5)
+}
+
 #[inline]
 fn read_trigger_rects_snapshot(monitor_id: isize) -> MenuBarTriggerLayoutRects {
     if monitor_id != 0

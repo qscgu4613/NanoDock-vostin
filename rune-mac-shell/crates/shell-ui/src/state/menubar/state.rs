@@ -119,6 +119,12 @@ pub struct MenuBarState {
     pub tray_anim: AnalyticSpring1D,
     /// True while an explicit toggle or snapshot override drives `tray_anim`.
     pub tray_anim_armed: bool,
+    /// Light running through the bar's glass from the button pressed last: centre in window DIPs
+    /// and progress (`1.0` = gone).
+    pub press_glow_x: f32,
+    pub press_glow: f32,
+    /// Open popover and tray card the glow has already answered to.
+    pub press_glow_seen: (Option<crate::MenuBarTriggerKind>, bool),
     /// Animated unit progress (`0.0` hidden -> `1.0` peeking) for collapsed Auto-Peek of blinking
     /// `Collapsible` tray icons between `[ ‹ ]` and `│`.
     pub tray_peek_anim: AnalyticSpring1D,
@@ -218,6 +224,9 @@ impl Default for MenuBarState {
             tray_divider_spring: None,
             tray_anim: AnalyticSpring1D::normalized(0.0),
             tray_anim_armed: false,
+            press_glow_x: 0.0,
+            press_glow: 1.0,
+            press_glow_seen: (None, false),
             tray_peek_anim: AnalyticSpring1D::normalized(0.0),
             tray_peek_anim_armed: false,
             tray_peek_last_ids: Vec::new(),

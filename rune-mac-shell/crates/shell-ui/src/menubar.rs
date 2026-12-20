@@ -46,7 +46,7 @@ use crate::tray_strip::{
 mod clusters;
 #[path = "menubar_sections/pills.rs"]
 mod pills;
-pub use pills::{BarSurface, bar_surfaces, bar_surfaces_revision, clear_tray_card, tray_card_height};
+pub use pills::{BarSurface, bar_surfaces, bar_surfaces_revision, clear_tray_card, tray_card_area, tray_card_height};
 #[path = "menubar_sections/finder.rs"]
 mod finder;
 pub use finder::StatusCapsules;
@@ -56,6 +56,7 @@ mod tray;
 #[path = "menubar_sections/trigger_rects.rs"]
 mod trigger_rects;
 
+pub(crate) use trigger_rects::trigger_center_x;
 pub use trigger_rects::{
     application_trigger_rects,
     MenuBarTriggerLayoutRects, clear_menubar_toggle_consumed,

@@ -6,7 +6,7 @@ use std::sync::{OnceLock, RwLock};
 use rune::{Anim, Color, El, SurfaceFit, Spring, Transition, Tx, col, el, row, spacer, text};
 
 use crate::colors::srgb_rgba;
-use crate::glass::{self, flat_pane, font, glyph, hue, ink, label};
+use crate::glass::{self, card_pane, flat_pane, font, glyph, hue, ink, label};
 use crate::motion::{SPRING_FULLSCREEN_SLIDE, ShellMotionProfile};
 use crate::popover::PopoverMenuActionCallback;
 use crate::state::{MenuBarNetworkIconState, MenuBarState, MenuBarTriggerKind, TrayIconViewItem};
@@ -34,12 +34,19 @@ const TRAY_RADIUS: f32 = 34.0;
 pub struct BarSurface {
     pub rect: [f32; 4],
     pub radius: f32,
+    /// Area the pane needs on screen; larger than `rect` while the tray card grows out of its button.
+    pub bounds: [f32; 4],
     /// The tray card floats below the pills and is hit-tested on its own.
     pub card: bool,
 }
 
-const SLOTS: usize = 6;
-const SLOT_TRAY_CARD: usize = SLOTS - 1;
+const SLOTS: usize = 8;
+const SLOT_TRAY_BUTTON: usize = 2;
+const SLOT_TRAY_CARD: usize = 5;
+/// Not a pane of its own: the area reserved for the tray card.
+const SLOT_TRAY_BOUNDS: usize = 6;
+/// Not a pane either: where the tray card will be once open, known while it is closed.
+const SLOT_TRAY_AREA: usize = 7;
 type SlotRects = [Option<[f32; 4]>; SLOTS];
 
 static SURFACES: OnceLock<RwLock<HashMap<isize, SlotRects>>> = OnceLock::new();
@@ -61,9 +68,11 @@ fn record_surface(monitor_id: isize, slot: usize, rect: [f32; 4]) {
 
 /// Forgets the tray card at once; a hidden bar draws no further frame that could do it.
 pub fn clear_tray_card(monitor_id: isize) {
-    record_surface(monitor_id, SLOT_TRAY_CARD, [0.0; 4]);
-    if monitor_id != 0 {
-        record_surface(0, SLOT_TRAY_CARD, [0.0; 4]);
+    for slot in [SLOT_TRAY_CARD, SLOT_TRAY_BOUNDS] {
+        record_surface(monitor_id, slot, [0.0; 4]);
+        if monitor_id != 0 {
+            record_surface(0, slot, [0.0; 4]);
+        }
     }
 }
 
@@ -80,20 +89,30 @@ pub fn bar_surfaces(monitor_id: isize, is_primary: bool) -> Vec<BarSurface> {
     let map = surfaces_lock().read().unwrap_or_else(|e| e.into_inner());
     let own = map.get(&monitor_id).copied().unwrap_or_default();
     let first = if is_primary { map.get(&0).copied().unwrap_or_default() } else { SlotRects::default() };
-    (0..SLOTS)
+    (0..SLOT_TRAY_BOUNDS)
         .filter_map(|slot| {
             let rect = own[slot].or(first[slot])?;
             let card = slot == SLOT_TRAY_CARD;
             (rect[2] > 1.0 && rect[3] > 1.0).then_some(BarSurface {
                 rect,
-                radius: if card { TRAY_RADIUS } else { rect[3] * 0.5 },
+                radius: if card { TRAY_RADIUS.min(rect[3] * 0.5) } else { rect[3] * 0.5 },
+                bounds: own[SLOT_TRAY_BOUNDS].filter(|b| card && b[2] > 1.0).unwrap_or(rect),
                 card,
             })
         })
         .collect()
 }
 
+/// Place of the open tray card, also while it is closed. `None` without tray icons.
+#[must_use]
+pub fn tray_card_area(monitor_id: isize, is_primary: bool) -> Option<[f32; 4]> {
+    slot_rect(monitor_id, SLOT_TRAY_AREA).or_else(|| slot_rect(0, SLOT_TRAY_AREA).filter(|_| is_primary))
+}
+
 struct Look {
+    /// Centre and progress of the light running through the glass.
+    glow: Option<(f32, f32)>,
+    monitor_id: isize,
     fg: f32,
     solid: bool,
     still: bool,
@@ -118,7 +137,45 @@ fn pill(key: &'static str, slot: usize, look: &Look) -> El {
             record_surface(state.monitor_id, slot, rect);
             tx.live_only();
         });
-    flat_pane(base, PILL_RADIUS)
+    let pane = flat_pane(base, PILL_RADIUS);
+    match glow(slot, look) {
+        Some(light) => pane.child(light),
+        None => pane,
+    }
+}
+
+fn slot_rect(monitor_id: isize, slot: usize) -> Option<[f32; 4]> {
+    let map = surfaces_lock().read().unwrap_or_else(|e| e.into_inner());
+    map.get(&monitor_id).and_then(|slots| slots[slot]).filter(|r| r[2] > 1.0 && r[3] > 1.0)
+}
+
+/// This pill's part of the light that spreads through the bar from the pressed button.
+fn glow(slot: usize, look: &Look) -> Option<El> {
+    let (x, t) = look.glow?;
+    let rect = slot_rect(look.monitor_id, slot)?;
+    let reach = 28.0 + 240.0 * (1.0 - (1.0 - t).powi(3));
+    if x + reach < rect[0] || x - reach > rect[0] + rect[2] {
+        return None;
+    }
+    let alpha = (1.0 - t).powf(1.5) * if glass::on_light() { 0.80 } else { 0.40 };
+    Some(
+        el().key("glow")
+            .absolute(0.0, 0.0)
+            .size(rect[2], rect[3])
+            .radius(PILL_RADIUS)
+            .continuous_corners()
+            .motion(Spring::NONE)
+            .radial_gradient(
+                [(x - rect[0]) / rect[2], 0.5],
+                reach,
+                [
+                    (0.0, Color::WHITE.alpha(alpha)),
+                    (0.5, Color::WHITE.alpha(alpha * 0.5)),
+                    (1.0, Color::WHITE.alpha(0.0)),
+                ],
+            )
+            .inert(),
+    )
 }
 
 fn button(key: impl Into<String>, name: impl Into<String>, active: bool, look: &Look) -> El {
@@ -511,25 +568,58 @@ fn tray_card(s: &MenuBarState, look: &Look, width: f32) -> Option<El> {
     let progress = s.tray_expand_progress();
     if !s.tray_expanded || s.tray_items.is_empty() {
         record_surface(s.monitor_id, SLOT_TRAY_CARD, [0.0; 4]);
+        record_surface(s.monitor_id, SLOT_TRAY_BOUNDS, [0.0; 4]);
     }
+    let full = [
+        (width - BAR_SIDE_DIP - BAR_PANEL_WIDTH_DIP).max(0.0),
+        BAR_PANEL_TOP_DIP,
+        BAR_PANEL_WIDTH_DIP,
+        tray_card_height(s.tray_items.len()),
+    ];
+    record_surface(s.monitor_id, SLOT_TRAY_AREA, if s.tray_items.is_empty() { [0.0; 4] } else { full });
     if s.tray_items.is_empty() || (!s.tray_expanded && progress <= 0.01) {
         return None;
     }
+    // The pane starts as the glass of its button and grows to full size; the icons keep their place
+    // on screen and fade in once there is room for them.
+    let growing = s.tray_expanded && progress < 0.999;
+    let from = slot_rect(s.monitor_id, SLOT_TRAY_BUTTON).filter(|_| growing);
+    let at: [f32; 4] = std::array::from_fn(|i| from.map_or(full[i], |f| f[i] + (full[i] - f[i]) * progress));
+    if s.tray_expanded {
+        record_surface(s.monitor_id, SLOT_TRAY_BOUNDS, from.map_or(full, |f| union(f, full)));
+        // Recorded here rather than after layout, so that the blur has the rect of this very frame.
+        record_surface(s.monitor_id, SLOT_TRAY_CARD, at);
+    }
+    let ramp = |from: f32, to: f32| {
+        let t = ((progress - from) / (to - from)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
     let mut grid = col()
-        .key("bar-tray-card")
-        .w(BAR_PANEL_WIDTH_DIP)
-        .h(tray_card_height(s.tray_items.len()))
+        .key("bar-tray-grid")
+        .w(full[2])
+        .h(full[3])
         .padding(TRAY_PAD)
         .gap(TRAY_GAP)
+        .absolute(full[0] - at[0], full[1] - at[1])
+        .opacity(if s.tray_expanded { ramp(0.45, 1.0) } else { 1.0 });
+    for line in s.tray_items.chunks(TRAY_COLUMNS) {
+        let mut cells = row().w_full().h(TRAY_CELL_H).gap(TRAY_GAP);
+        for item in line {
+            cells = cells.child(tray::grid_button(item, TRAY_CELL_W, TRAY_CELL_H, 18.0, 26.0, glass::tile()));
+        }
+        grid = grid.child(cells);
+    }
+    let mut window = el().key("bar-tray-window").absolute(0.0, 0.0).size(at[2], at[3]).instant_changes();
+    if growing {
+        window = window.clip_soft(12.0);
+    }
+    let card = el()
+        .key("bar-tray-card")
+        .size(at[2], at[3])
+        .instant_changes()
         .fill(if look.solid { srgb_rgba(38, 42, 54, 1.0) } else { glass::veil() })
-        .absolute((width - BAR_SIDE_DIP - BAR_PANEL_WIDTH_DIP).max(0.0), BAR_PANEL_TOP_DIP)
-        .opacity(progress.clamp(0.0, 1.0))
-        .on_layout_tx(|state: &mut MenuBarState, rect: [f32; 4], tx: &mut Tx| {
-            if state.tray_expanded {
-                record_surface(state.monitor_id, SLOT_TRAY_CARD, rect);
-            }
-            tx.live_only();
-        })
+        .absolute(at[0], at[1])
+        .opacity(if s.tray_expanded { ramp(0.0, 0.3) } else { progress.clamp(0.0, 1.0) })
         .on_hover_change(|state: &mut MenuBarState, hovered: bool, tx: &mut Tx| {
             tx.live_only();
             if !hovered {
@@ -540,20 +630,21 @@ fn tray_card(s: &MenuBarState, look: &Look, width: f32) -> Option<El> {
                     state.emit_tray_tooltip_hide_command(command);
                 }
             }
-        });
-    for line in s.tray_items.chunks(TRAY_COLUMNS) {
-        let mut cells = row().w_full().h(TRAY_CELL_H).gap(TRAY_GAP);
-        for item in line {
-            cells = cells.child(tray::grid_button(item, TRAY_CELL_W, TRAY_CELL_H, 18.0, 26.0, glass::tile()));
-        }
-        grid = grid.child(cells);
-    }
-    Some(flat_pane(grid, TRAY_RADIUS))
+        })
+        .child(window.child(grid));
+    Some(card_pane(card, TRAY_RADIUS.min(at[3] * 0.5)))
+}
+
+fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+    [x, y, (a[0] + a[2]).max(b[0] + b[2]) - x, (a[1] + a[3]).max(b[1] + b[3]) - y]
 }
 
 pub(super) fn bar_view(s: &MenuBarState, motion: ShellMotionProfile, width: f32) -> El {
     glass::set_backdrop(s.backdrop_luma, s.reduce_transparency);
     let look = Look {
+        glow: (s.press_glow < 1.0).then_some((s.press_glow_x, s.press_glow)),
+        monitor_id: s.monitor_id,
         fg: s.effective_foreground_opacity(),
         solid: s.reduce_transparency,
         still: s.reduce_motion,

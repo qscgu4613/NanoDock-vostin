@@ -56,6 +56,9 @@ pub const SPRING_FULLSCREEN_SLIDE: Spring = Spring::new(0.26, 0.0);
 /// System Tray dual-zone expand/collapse compact high-damping spring (`T = 0.18s`, `zeta = 0.94`).
 pub const SPRING_TRAY_EXPAND: Spring = Spring::new(0.18, 0.06);
 
+/// Growth of the tray card out of its button.
+pub const SPRING_TRAY_CARD: Spring = Spring::new(0.28, 0.0);
+
 /// System Tray drag-reorder sibling & divider displacement spring (`T = 0.14s`, `zeta = 0.95`).
 pub const SPRING_TRAY_REORDER: Spring = Spring::new(0.14, 0.05);
 

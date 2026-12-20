@@ -16,7 +16,7 @@ pub fn set_backdrop(luma: f32, solid: bool) {
     ON_LIGHT.set(!solid && luma > LIGHT_GLASS_LUMA);
 }
 
-fn on_light() -> bool {
+pub fn on_light() -> bool {
     ON_LIGHT.get()
 }
 
@@ -67,30 +67,46 @@ pub fn veil() -> Color {
     crate::surface_material::lens_track_color(!on_light())
 }
 
-/// Turns `base` into a pane of clear glass.
+/// Turns `base` into a large pane: like on macOS, big glass is thicker, so it bends more light at
+/// its edge and lies deeper above the desktop than the pills and round buttons.
 #[must_use]
 pub fn pane(base: El, radius: f32) -> El {
-    surface(base, radius)
-        .box_shadow(Shadow {
-            x: 0.0,
-            y: 5.0,
-            blur: 16.0,
-            spread: 0.0,
-            color: Color::BLACK.alpha(0.16),
-            inset: false,
-        })
-        .shadow_outside()
+    shadowed(surface(base, radius, liquid_spec(true)), 7.0, 18.0, 0.22)
+}
+
+/// A small pane, such as a round button inside a panel.
+#[must_use]
+pub fn thin_pane(base: El, radius: f32) -> El {
+    shadowed(surface(base, radius, liquid_spec(false)), 5.0, 16.0, 0.16)
+}
+
+/// The tray card: thick glass whose shadow stays within the margin of the bar's window region.
+#[must_use]
+pub fn card_pane(base: El, radius: f32) -> El {
+    shadowed(surface(base, radius, liquid_spec(true)), 4.0, 12.0, 0.20)
+}
+
+fn shadowed(base: El, y: f32, blur: f32, alpha: f32) -> El {
+    base.box_shadow(Shadow {
+        x: 0.0,
+        y,
+        blur,
+        spread: 0.0,
+        color: Color::BLACK.alpha(alpha),
+        inset: false,
+    })
+    .shadow_outside()
 }
 
 /// Same pane without an outer shadow, for surfaces cut out by a window region.
 #[must_use]
 pub fn flat_pane(base: El, radius: f32) -> El {
-    surface(base, radius)
+    surface(base, radius, liquid_spec(false))
 }
 
 /// The Dock's liquid glass (refracting edge, directional light), without its grey fills: the veil
 /// of the caller alone keeps the white lettering readable.
-fn liquid_spec() -> macos_optical::LiquidGlassSpec {
+fn liquid_spec(thick: bool) -> macos_optical::LiquidGlassSpec {
     // A desktop lens needs a frost radius above zero; without one it never refracts.
     let mut spec = crate::surface_material::base_liquid_glass_spec(
         !on_light(),
@@ -101,13 +117,17 @@ fn liquid_spec() -> macos_optical::LiquidGlassSpec {
     if let Some(physical) = &mut spec.physical {
         physical.tint_alpha = 0.0;
         physical.specular_opacity = (physical.specular_opacity * 1.18).min(0.84);
+        if thick {
+            physical.bezel_width_pt *= 1.5;
+            physical.glass_thickness_pt *= 1.7;
+        }
     }
     spec
 }
 
-fn surface(base: El, radius: f32) -> El {
+fn surface(base: El, radius: f32, spec: macos_optical::LiquidGlassSpec) -> El {
     use macos_optical::MacosOpticalElExt;
-    base.radius(radius).continuous_corners().liquid_glass(liquid_spec())
+    base.radius(radius).continuous_corners().liquid_glass(spec)
 }
 
 /// Round badge behind a glyph: saturated when the feature is on, faint glass otherwise.

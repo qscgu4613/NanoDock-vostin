@@ -413,7 +413,7 @@ fn round(
             .fill(Color::WHITE)
             .shadow(5.0, 16.0, Color::BLACK.alpha(0.16))
     } else {
-        pane(base.hover(ink(0.1)), CELL * 0.5)
+        crate::glass::thin_pane(base.hover(ink(0.1)), CELL * 0.5)
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::motion::{
     MENUBAR_INACTIVE_FOREGROUND_ALPHA, SPRING_MENUBAR_FOCUS, SPRING_MENUBAR_POLARITY,
-    SPRING_TRAY_EXPAND, SPRING_TRAY_REORDER,
+    SPRING_TRAY_CARD, SPRING_TRAY_EXPAND, SPRING_TRAY_REORDER,
 };
 use crate::tray_strip::TrayTooltipCommand;
 
@@ -18,6 +18,7 @@ pub fn menubar_poll(s: &mut MenuBarState, now: f64, tx: &mut rune::Tx) -> bool {
 
     let mut changed = false;
     changed |= step_tray_expand_spring(s, step_dt);
+    changed |= step_press_glow(s, step_dt);
     changed |= step_tray_reorder_springs(s, step_dt);
     changed |= step_tray_auto_peek_spring(s, step_dt);
     changed |= step_polarity_and_focus_springs(s, step_dt);
@@ -37,6 +38,7 @@ pub fn menubar_poll(s: &mut MenuBarState, now: f64, tx: &mut rune::Tx) -> bool {
     }
 
     if s.tray_animating()
+        || s.press_glow < 1.0
         || s.tray_peek_animating()
         || s.tray_reorder_animating()
         || s.polarity_animating()
@@ -55,6 +57,30 @@ pub fn menubar_poll(s: &mut MenuBarState, now: f64, tx: &mut rune::Tx) -> bool {
     changed
 }
 
+/// Sends light through the glass when a popover or the tray card opens, starting at its button.
+fn step_press_glow(s: &mut MenuBarState, step_dt: f32) -> bool {
+    const SECONDS: f32 = 0.55;
+    let (trigger, tray) = (s.active_trigger, s.tray_expanded);
+    let (seen_trigger, seen_tray) = std::mem::replace(&mut s.press_glow_seen, (trigger, tray));
+    let start = if tray && !seen_tray {
+        s.tray_chevron_rect.map(|r| r[0] + r[2] * 0.5)
+    } else if trigger != seen_trigger {
+        trigger.and_then(|kind| crate::menubar::trigger_center_x(s.monitor_id, kind))
+    } else {
+        None
+    };
+    if let Some(x) = start.filter(|_| !s.reduce_motion) {
+        s.press_glow_x = x;
+        s.press_glow = 0.0;
+        return true;
+    }
+    if s.press_glow >= 1.0 {
+        return false;
+    }
+    s.press_glow = (s.press_glow + step_dt / SECONDS).min(1.0);
+    true
+}
+
 fn step_tray_expand_spring(s: &mut MenuBarState, step_dt: f32) -> bool {
     let desired = if s.tray_expanded { 1.0 } else { 0.0 };
     if !s.tray_anim_armed {
@@ -68,7 +94,7 @@ fn step_tray_expand_spring(s: &mut MenuBarState, step_dt: f32) -> bool {
     }
     let mut changed = s
         .tray_anim
-        .step_with_motion(SPRING_TRAY_EXPAND, step_dt, s.reduce_motion);
+        .step_with_motion(SPRING_TRAY_CARD, step_dt, s.reduce_motion);
     if s.tray_anim.settled {
         s.tray_anim_armed = false;
         changed = true;
