@@ -39,6 +39,7 @@ pub(super) struct PrimaryMenubarFsState {
     pub(super) machine: FullscreenTransitionMachine,
     pub(super) peek: FullscreenOverlayPeek,
     pub(super) peeking: bool,
+    luma_checked_ms: u64,
 }
 
 impl PrimaryMenubarFsState {
@@ -47,6 +48,7 @@ impl PrimaryMenubarFsState {
             machine: FullscreenTransitionMachine::new(),
             peek: FullscreenOverlayPeek::new(),
             peeking: false,
+            luma_checked_ms: 0,
         }
     }
 }
@@ -184,6 +186,42 @@ fn bar_backdrop_luma(layout: &ShellWindowLayout) -> Option<f32> {
     }
 }
 
+/// Brightness right below the shown bar, which would otherwise measure its own glass.
+fn shown_bar_backdrop_luma(layout: &ShellWindowLayout) -> Option<f32> {
+    let monitor = layout.monitor_bounds_px();
+    let scale = (layout.scale as f32).max(0.5);
+    let top = monitor.top + layout.menubar_height_px();
+    let bottom = top + (16.0 * scale) as i32;
+    let width = (470.0 * scale) as i32;
+    shell_win32::screen_rect_mean_luma(monitor.right - width, top, monitor.right, bottom)
+}
+
+/// Follows a window that opens, closes or moves behind the bar while the bar stays on screen.
+fn refresh_shown_bar_luma(state: &mut PrimaryMenubarFsState, ctx: &PrimaryMenubarFsCtx<'_>) {
+    const INTERVAL_MS: u64 = 700;
+    const MIN_CHANGE: f32 = 0.12;
+    if ctx.now_ms.saturating_sub(state.luma_checked_ms) < INTERVAL_MS {
+        return;
+    }
+    state.luma_checked_ms = ctx.now_ms;
+    // The open tray card covers the strip that is measured; the mist of a panel keeps its tone.
+    if shell_ui::menubar::bar_surfaces(ctx.runtime.primary_monitor_id(), true).iter().any(|s| s.card) {
+        return;
+    }
+    let Some(luma) = shown_bar_backdrop_luma(ctx.layout) else {
+        return;
+    };
+    ctx.runtime.menubar_handle.update_if(move |bar, tx| {
+        let changed = (bar.backdrop_luma - luma).abs() > MIN_CHANGE;
+        shell_win32::log_info(format!("bar luma: now={luma:.2} used={:.2}", bar.backdrop_luma));
+        if changed {
+            bar.backdrop_luma = luma;
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+        changed
+    });
+}
+
 /// A press outside the open tray card and the bar closes the card, as with any menu.
 fn close_tray_card_on_outside_press(ctx: &PrimaryMenubarFsCtx<'_>) {
     if !ctx.mouse_pressed {
@@ -275,9 +313,13 @@ fn tick_primary_menubar_fs_peek(state: &mut PrimaryMenubarFsState, ctx: &Primary
         peek_dec.show_menubar_overlay
     };
     if show == state.peeking {
+        if show {
+            refresh_shown_bar_luma(state, ctx);
+        }
         return;
     }
     state.peeking = show;
+    state.luma_checked_ms = ctx.now_ms;
     let mb_hwnd = ctx.runtime.menubar_hwnd();
     let mc_ui = Arc::clone(ctx.menubar_compositor);
     let luma = show.then(|| bar_backdrop_luma(ctx.layout)).flatten();

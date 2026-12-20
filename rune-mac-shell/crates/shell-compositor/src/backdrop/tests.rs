@@ -717,7 +717,7 @@ fn center_mist_is_one_tinted_blur_that_is_complete_behind_the_panel() {
 }
 
 #[test]
-fn center_mist_tint_gets_denser_over_bright_backdrops() {
+fn center_mist_darkens_until_the_backdrop_is_bright_enough_for_light_glass() {
     let neutral = tinted_saturation_color_matrix(1.0, [0.5, 0.5, 0.5, 0.0]);
     assert_eq!(neutral, saturation_color_matrix(1.0));
 
@@ -727,8 +727,8 @@ fn center_mist_tint_gets_denser_over_bright_backdrops() {
         m[0] + m[4] + m[8] + m[16]
     };
     assert!(at(10).tint_rgba()[3] < at(50).tint_rgba()[3]);
-    assert!(at(50).tint_rgba()[3] < at(100).tint_rgba()[3]);
-    assert!(white_through(at(100)) < 0.48, "white lettering needs a dark ground");
+    assert!(white_through(at(60)) < 0.75, "white lettering needs a dark ground");
+    assert!(white_through(at(61)) > 0.95, "dark lettering needs a light ground");
 }
 
 #[test]
